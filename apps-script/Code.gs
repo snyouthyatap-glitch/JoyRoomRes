@@ -1,0 +1,969 @@
+// 청년이봄 야탑 동아리실 예약·출석 관리 서버 (Google Apps Script)
+//
+// 이 파일(Code.gs)과 Kiosk.html을 Apps Script 편집기에 붙여넣고 웹 앱으로 배포한다.
+// - 현장 시간표 화면: 웹 앱 주소 + ?k=현장키 (doGet → Kiosk.html)
+// - 네이버 동기화 PC: 웹 앱 주소로 POST (doPost, 동기화 키 필요)
+// - 시트 메뉴 '동아리실 관리': 초기 설정, 키 재발급, 기간별 실적 파일 만들기
+//
+// 비밀값(현장키, 동기화 키)은 Script Properties에만 둔다. 이 파일에 적지 않는다.
+
+const TZ = 'Asia/Seoul';
+
+// 운영 설정. 방 이름·최대 인원·운영 시간이 바뀌면 여기만 고친다.
+// pattern: 네이버 상품명에서 방을 찾는 정규식(대소문자 무시).
+const CLUB_CONFIG = {
+  title: '동아리실 오늘 예약',
+  openTime: '09:00',
+  closeTime: '22:00',
+  slotMinutes: 30,
+  rooms: [
+    { id: 'moi1', label: 'Moi 1', pattern: 'moi\\s*1', maxHeadcount: 10 },
+    { id: 'moi2', label: 'Moi 2', pattern: 'moi\\s*2', maxHeadcount: 10 },
+    { id: 'joy1', label: 'Joy 1', pattern: 'joy\\s*1', maxHeadcount: 10 },
+    { id: 'joy2', label: 'Joy 2', pattern: 'joy\\s*2', maxHeadcount: 10 },
+    { id: 'joy3', label: 'Joy 3', pattern: 'joy\\s*3', maxHeadcount: 10 }
+  ],
+  // 지난 예약을 네이버에서 자동으로 노쇼 처리하는 기간(일). 이보다 오래된 노쇼는 직원이 직접 처리한다.
+  naverNoShowMaxDays: 7,
+  naverNoShowMaxTries: 3
+};
+
+const PROPS = {
+  KIOSK_TOKEN: 'KIOSK_TOKEN',
+  SYNC_KEY: 'SYNC_KEY',
+  REPORT_FOLDER_ID: 'REPORT_FOLDER_ID'
+};
+
+const SHEETS = {
+  RESERVATIONS: '예약',
+  ATTENDEES: '출석자',
+  REPORTS: '실적 파일'
+};
+
+const STATUS = {
+  CONFIRMED: '확정',
+  ATTENDED: '출석',
+  NO_SHOW: '노쇼',
+  CANCELLED: '취소'
+};
+
+const SOURCE = {
+  NAVER: '네이버',
+  WALK_IN: '현장'
+};
+
+// [키, 시트 머리글]. 코드는 키로, 직원은 머리글로 본다.
+const COLUMNS = {
+  reservations: [
+    ['id', '예약 ID'],
+    ['source', '출처'],
+    ['naverNo', '네이버 예약번호'],
+    ['room', '방'],
+    ['date', '날짜'],
+    ['start', '시작'],
+    ['end', '종료'],
+    ['booker', '예약자'],
+    ['phoneTail', '연락처 끝자리'],
+    ['naverHeadcount', '네이버 인원'],
+    ['purpose', '이용 목적'],
+    ['status', '상태'],
+    ['naverStatus', '네이버 상태'],
+    ['attendeeCount', '출석 인원'],
+    ['checkedInAt', '출석 시각'],
+    ['noShowAt', '노쇼 처리 시각'],
+    ['naverNoShow', '네이버 노쇼'],
+    ['naverNoShowAt', '네이버 노쇼 처리 시각'],
+    ['naverNoShowTries', '네이버 노쇼 시도'],
+    ['naverNoShowNote', '네이버 노쇼 메모'],
+    ['detailUrl', '네이버 상세 주소'],
+    ['createdAt', '만든 시각'],
+    ['updatedAt', '바뀐 시각'],
+    ['lastSyncedAt', '마지막 동기화']
+  ],
+  attendees: [
+    ['reservationId', '예약 ID'],
+    ['date', '날짜'],
+    ['room', '방'],
+    ['start', '시작'],
+    ['end', '종료'],
+    ['source', '출처'],
+    ['name', '이름'],
+    ['gender', '성별'],
+    ['age', '나이'],
+    ['ageGroup', '연령대'],
+    ['checkedInAt', '출석 시각']
+  ],
+  reports: [
+    ['createdAt', '만든 시각'],
+    ['startDate', '시작일'],
+    ['endDate', '종료일'],
+    ['fileName', '파일 이름'],
+    ['url', '주소'],
+    ['createdBy', '만든 방법']
+  ]
+};
+
+const AGE_GROUPS = ['19세 이하', '20~29세', '30~39세', '40세 이상'];
+const GENDERS = ['남', '여'];
+
+// ───────────────────────── 메뉴·초기 설정 ─────────────────────────
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('동아리실 관리')
+    .addItem('초기 설정 (처음 한 번)', 'setupClubRoom')
+    .addItem('현장 화면 주소 보기', 'showKioskUrl')
+    .addSeparator()
+    .addItem('기간별 실적 파일 만들기', 'createPeriodReportFromMenu')
+    .addItem('지난달 실적 파일 만들기', 'createLastMonthReport')
+    .addItem('지난 예약 노쇼 지금 정리', 'closePastDaysNow')
+    .addSeparator()
+    .addItem('현장 화면 주소 새로 발급', 'rotateKioskToken')
+    .addItem('동기화 키 새로 발급', 'rotateSyncKey')
+    .addToUi();
+}
+
+function setupClubRoom() {
+  ensureSheets_();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty(PROPS.KIOSK_TOKEN)) props.setProperty(PROPS.KIOSK_TOKEN, newSecret_());
+  if (!props.getProperty(PROPS.SYNC_KEY)) props.setProperty(PROPS.SYNC_KEY, newSecret_());
+  installTriggers_();
+  SpreadsheetApp.getUi().alert(
+    '동아리실 초기 설정을 마쳤어요',
+    '1) 시트(예약·출석자·실적 파일)를 만들었어요.\n' +
+      '2) 매일 0시에 지난 예약을 노쇼로 정리하고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
+      '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
+      props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
+      '현장 화면 주소는 웹 앱으로 배포한 뒤 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
+      '두 값 모두 GitHub 등 공개된 곳에 올리지 마세요.',
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+}
+
+function showKioskUrl() {
+  const token = getRequiredProperty_(PROPS.KIOSK_TOKEN);
+  const serviceUrl = ScriptApp.getService().getUrl();
+  SpreadsheetApp.getUi().alert(
+    '현장 화면 주소',
+    serviceUrl
+      ? serviceUrl + '?k=' + token + '\n\n현장 태블릿·PC에서 이 주소를 열어 두세요. 공개된 곳에 올리지 마세요.'
+      : '아직 웹 앱으로 배포하지 않았어요. 「배포 → 새 배포 → 웹 앱」으로 배포한 뒤 다시 눌러 주세요.',
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+}
+
+function rotateKioskToken() {
+  const ui = SpreadsheetApp.getUi();
+  const answer = ui.alert(
+    '현장 화면 주소 새로 발급',
+    '새로 발급하면 지금 열려 있는 현장 화면은 더 이상 작동하지 않아요. 계속할까요?',
+    ui.ButtonSet.YES_NO
+  );
+  if (answer !== ui.Button.YES) return;
+  PropertiesService.getScriptProperties().setProperty(PROPS.KIOSK_TOKEN, newSecret_());
+  showKioskUrl();
+}
+
+function rotateSyncKey() {
+  const ui = SpreadsheetApp.getUi();
+  const answer = ui.alert(
+    '동기화 키 새로 발급',
+    '새로 발급하면 네이버 동기화 PC의 설정(automation/config.json)도 바꿔야 해요. 계속할까요?',
+    ui.ButtonSet.YES_NO
+  );
+  if (answer !== ui.Button.YES) return;
+  const key = newSecret_();
+  PropertiesService.getScriptProperties().setProperty(PROPS.SYNC_KEY, key);
+  ui.alert('새 동기화 키', key + '\n\n네이버 동기화 PC의 automation/config.json에 넣어 주세요.', ui.ButtonSet.OK);
+}
+
+function installTriggers_() {
+  const handlers = ['closePastDaysTrigger', 'createLastMonthReportTrigger'];
+  ScriptApp.getProjectTriggers().forEach(function(trigger) {
+    if (handlers.indexOf(trigger.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(trigger);
+  });
+  ScriptApp.newTrigger('closePastDaysTrigger').timeBased().everyDays(1).atHour(0).create();
+  ScriptApp.newTrigger('createLastMonthReportTrigger').timeBased().onMonthDay(1).atHour(6).create();
+}
+
+function closePastDaysTrigger() {
+  withLock_(function() { return closePastDays_(); });
+}
+
+function closePastDaysNow() {
+  const result = withLock_(function() { return closePastDays_(); });
+  SpreadsheetApp.getUi().alert('지난 예약 중 출석하지 않은 ' + result.noShows + '건을 노쇼로 바꿨어요.');
+}
+
+// ───────────────────────── 현장 시간표 화면 ─────────────────────────
+
+function doGet(e) {
+  const token = str_(e && e.parameter && e.parameter.k);
+  const stored = str_(PropertiesService.getScriptProperties().getProperty(PROPS.KIOSK_TOKEN));
+  if (!stored || token !== stored) {
+    return HtmlService.createHtmlOutput(
+      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<p style="font-family:sans-serif;font-size:20px;padding:32px">현장에 비치된 기기에서 열어 주세요.</p>'
+    ).setTitle('동아리실 예약');
+  }
+  const template = HtmlService.createTemplateFromFile('Kiosk');
+  template.kioskToken = token;
+  return template.evaluate()
+    .setTitle(CLUB_CONFIG.title)
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
+}
+
+// Kiosk.html이 google.script.run.kioskApi(...)로 부른다.
+function kioskApi(token, action, payload) {
+  try {
+    requireKioskToken_(token);
+    const data = payload || {};
+    if (action === 'today') return kioskToday_();
+    if (action === 'checkIn') return withLock_(function() { return checkIn_(data); });
+    if (action === 'walkIn') return withLock_(function() { return walkIn_(data); });
+    throw new Error('지원하지 않는 요청입니다.');
+  } catch (error) {
+    return { ok: false, error: error.message || String(error) };
+  }
+}
+
+function requireKioskToken_(token) {
+  const stored = getRequiredProperty_(PROPS.KIOSK_TOKEN);
+  if (str_(token) !== stored) throw new Error('현장 화면 주소가 바뀌었어요. 직원에게 문의해 주세요.');
+}
+
+function kioskToday_() {
+  const today = today_();
+  let table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  if (table.rows.some(function(row) { return isPastPending_(row, today); })) {
+    withLock_(function() { return closePastDays_(); });
+    table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  }
+  return {
+    ok: true,
+    date: today,
+    nowMinutes: nowMinutes_(),
+    config: publicConfig_(),
+    reservations: table.rows
+      .filter(function(row) { return row.date === today && row.status !== STATUS.CANCELLED; })
+      .map(publicReservation_)
+  };
+}
+
+function publicConfig_() {
+  return {
+    title: CLUB_CONFIG.title,
+    openTime: CLUB_CONFIG.openTime,
+    closeTime: CLUB_CONFIG.closeTime,
+    slotMinutes: CLUB_CONFIG.slotMinutes,
+    rooms: CLUB_CONFIG.rooms.map(function(room) {
+      return { id: room.id, label: room.label, maxHeadcount: room.maxHeadcount };
+    })
+  };
+}
+
+// 현장 화면에는 가린 이름과 시간·상태만 보낸다(연락처·출석자 명단은 보내지 않는다).
+function publicReservation_(row) {
+  return {
+    id: row.id,
+    room: row.room,
+    start: row.start,
+    end: row.end,
+    status: row.status,
+    source: row.source,
+    booker: maskName_(row.booker),
+    headcount: Number(row.naverHeadcount) || 0,
+    attendeeCount: Number(row.attendeeCount) || 0
+  };
+}
+
+function checkIn_(payload) {
+  const today = today_();
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const row = table.rows.filter(function(item) { return item.id === str_(payload.reservationId); })[0];
+  if (!row) throw new Error('예약을 찾지 못했어요. 화면을 새로고침해 주세요.');
+  if (row.date !== today) throw new Error('오늘 예약만 출석할 수 있어요.');
+  if (row.status === STATUS.ATTENDED) throw new Error('이미 출석이 끝난 예약이에요.');
+  if (row.status !== STATUS.CONFIRMED) throw new Error(row.status + ' 처리된 예약이라 출석할 수 없어요.');
+  if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
+  const room = roomById_(row.room);
+  const attendees = normalizeAttendees_(payload.attendees, room ? room.maxHeadcount : 20);
+
+  const now = nowText_();
+  appendAttendees_(row, attendees, now);
+  writeRowChanges_(table, row, {
+    status: STATUS.ATTENDED,
+    attendeeCount: attendees.length,
+    checkedInAt: now,
+    updatedAt: now
+  });
+  return { ok: true, reservationId: row.id, attendeeCount: attendees.length };
+}
+
+function walkIn_(payload) {
+  const today = today_();
+  const room = roomById_(str_(payload.room));
+  if (!room) throw new Error('방을 다시 골라 주세요.');
+  const start = normTime_(payload.start);
+  const end = normTime_(payload.end);
+  const slot = CLUB_CONFIG.slotMinutes;
+  const startMin = toMinutes_(start);
+  const endMin = toMinutes_(end);
+  if (!start || !end || startMin % slot !== 0 || endMin % slot !== 0) throw new Error('시간을 다시 골라 주세요.');
+  if (startMin < toMinutes_(CLUB_CONFIG.openTime) || endMin > toMinutes_(CLUB_CONFIG.closeTime) || endMin <= startMin) {
+    throw new Error('운영 시간(' + CLUB_CONFIG.openTime + '~' + CLUB_CONFIG.closeTime + ') 안에서 골라 주세요.');
+  }
+  if (startMin + slot <= nowMinutes_()) throw new Error('이미 지난 시간은 예약할 수 없어요.');
+  if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
+  const attendees = normalizeAttendees_(payload.attendees, room.maxHeadcount);
+
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const clash = table.rows.filter(function(row) {
+    return row.room === room.id && row.date === today && row.status !== STATUS.CANCELLED &&
+      toMinutes_(row.start) < endMin && startMin < toMinutes_(row.end);
+  })[0];
+  if (clash) throw new Error(clash.start + '~' + clash.end + '에 이미 예약이 있어요. 다른 시간을 골라 주세요.');
+
+  const now = nowText_();
+  const row = {
+    id: 'W' + Utilities.getUuid().replace(/-/g, '').slice(0, 12),
+    source: SOURCE.WALK_IN,
+    naverNo: '',
+    room: room.id,
+    date: today,
+    start: start,
+    end: end,
+    booker: attendees[0].name,
+    phoneTail: '',
+    naverHeadcount: '',
+    purpose: '',
+    status: STATUS.ATTENDED,
+    naverStatus: '',
+    attendeeCount: attendees.length,
+    checkedInAt: now,
+    noShowAt: '',
+    naverNoShow: '',
+    naverNoShowAt: '',
+    naverNoShowTries: '',
+    naverNoShowNote: '',
+    detailUrl: '',
+    createdAt: now,
+    updatedAt: now,
+    lastSyncedAt: ''
+  };
+  appendRows_(SHEETS.RESERVATIONS, COLUMNS.reservations, [row]);
+  appendAttendees_(row, attendees, now);
+  return { ok: true, reservationId: row.id, attendeeCount: attendees.length };
+}
+
+function normalizeAttendees_(value, maxCount) {
+  const list = Array.isArray(value) ? value : [];
+  if (list.length < 1) throw new Error('이용 인원을 1명 이상 입력해 주세요.');
+  if (list.length > maxCount) throw new Error('이 방은 최대 ' + maxCount + '명까지 이용할 수 있어요.');
+  return list.map(function(item, index) {
+    const label = (index + 1) + '번째 사람의 ';
+    const name = str_(item && item.name).replace(/\s+/g, ' ');
+    const gender = str_(item && item.gender);
+    const age = Number(str_(item && item.age));
+    if (!name || name.length > 20) throw new Error(label + '이름을 확인해 주세요.');
+    if (GENDERS.indexOf(gender) === -1) throw new Error(label + '성별을 골라 주세요.');
+    if (!Number.isInteger(age) || age < 1 || age > 99) throw new Error(label + '나이를 숫자로 입력해 주세요.');
+    return { name: name, gender: gender, age: age, ageGroup: ageGroup_(age) };
+  });
+}
+
+function appendAttendees_(reservation, attendees, now) {
+  appendRows_(SHEETS.ATTENDEES, COLUMNS.attendees, attendees.map(function(person) {
+    return {
+      reservationId: reservation.id,
+      date: reservation.date,
+      room: reservation.room,
+      start: reservation.start,
+      end: reservation.end,
+      source: reservation.source,
+      name: person.name,
+      gender: person.gender,
+      age: person.age,
+      ageGroup: person.ageGroup,
+      checkedInAt: now
+    };
+  }));
+}
+
+function ageGroup_(age) {
+  if (age <= 19) return AGE_GROUPS[0];
+  if (age <= 29) return AGE_GROUPS[1];
+  if (age <= 39) return AGE_GROUPS[2];
+  return AGE_GROUPS[3];
+}
+
+// ───────────────────────── 노쇼 정리 ─────────────────────────
+
+function isPastPending_(row, today) {
+  return row.status === STATUS.CONFIRMED && row.date && row.date < today;
+}
+
+// 지난 날짜의 확정 예약을 정리한다. 출석 정보가 없으면 노쇼, 네이버에서 이미 이용완료·노쇼면 그대로 따른다.
+function closePastDays_() {
+  const today = today_();
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const now = nowText_();
+  let noShows = 0;
+  table.rows.forEach(function(row) {
+    if (!isPastPending_(row, today)) return;
+    if (row.naverStatus === '완료') {
+      writeRowChanges_(table, row, { status: STATUS.ATTENDED, checkedInAt: '네이버 이용완료', updatedAt: now });
+      return;
+    }
+    const isNaver = row.source === SOURCE.NAVER;
+    const alreadyNoShowOnNaver = row.naverStatus === STATUS.NO_SHOW;
+    writeRowChanges_(table, row, {
+      status: STATUS.NO_SHOW,
+      noShowAt: now,
+      naverNoShow: isNaver ? (alreadyNoShowOnNaver ? '완료' : '대기') : '',
+      naverNoShowAt: alreadyNoShowOnNaver ? now : '',
+      updatedAt: now
+    });
+    noShows += 1;
+  });
+  return { ok: true, noShows: noShows };
+}
+
+// ───────────────────────── 네이버 동기화 (PC → 서버) ─────────────────────────
+
+function doPost(e) {
+  let result;
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const stored = getRequiredProperty_(PROPS.SYNC_KEY);
+    if (str_(body.key) !== stored) throw new Error('동기화 키가 맞지 않아요.');
+    if (body.action === 'syncNaver') {
+      result = withLock_(function() { return syncNaver_(body); });
+    } else if (body.action === 'naverNoShowResult') {
+      result = withLock_(function() { return applyNaverNoShowResults_(body); });
+    } else {
+      throw new Error('지원하지 않는 요청입니다.');
+    }
+  } catch (error) {
+    result = { ok: false, error: error.message || String(error) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// body.reservations: [{ naverNo, status, productName, date, start, end, booker, phoneTail, headcount, purpose, detailUrl }]
+// - 오늘 이후 예약: 확정·완료면 시트에 없을 때 새로 넣고, 있으면 바뀐 내용을 맞춘다.
+// - 지난 예약: 새로 넣지 않는다(처음 설치할 때 지난 예약이 한꺼번에 노쇼되지 않게). 상태만 맞춘다.
+// - 네이버에서 취소되면 출석 전 예약은 '취소'로 바꾼다.
+function syncNaver_(body) {
+  const today = today_();
+  const items = Array.isArray(body.reservations) ? body.reservations.slice(0, 300) : [];
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const byNaverNo = {};
+  table.rows.forEach(function(row) { if (row.naverNo) byNaverNo[row.naverNo] = row; });
+
+  const now = nowText_();
+  const summary = { created: 0, updated: 0, cancelled: 0, skipped: [] };
+  const newRows = [];
+
+  items.forEach(function(item) {
+    const naverNo = str_(item.naverNo).replace(/\D/g, '');
+    const naverStatus = normalizeNaverStatus_(item.status);
+    const room = roomForProduct_(item.productName);
+    const date = normDate_(item.date);
+    const start = normTime_(item.start);
+    const end = normTime_(item.end);
+    if (!naverNo || !room || !date || !start || !end) {
+      summary.skipped.push({ naverNo: naverNo, reason: !room ? '방을 알 수 없는 상품: ' + str_(item.productName) : '날짜·시간을 읽지 못함' });
+      return;
+    }
+    const fields = {
+      room: room.id,
+      date: date,
+      start: start,
+      end: end,
+      booker: str_(item.booker),
+      phoneTail: str_(item.phoneTail).replace(/\D/g, '').slice(-4),
+      naverHeadcount: Number(item.headcount) > 0 ? Number(item.headcount) : '',
+      purpose: str_(item.purpose).slice(0, 200),
+      detailUrl: str_(item.detailUrl),
+      naverStatus: naverStatus,
+      lastSyncedAt: now
+    };
+
+    const existing = byNaverNo[naverNo];
+    if (!existing) {
+      const active = naverStatus === STATUS.CONFIRMED || naverStatus === '완료';
+      if (!active || date < today) return;
+      const row = Object.assign({
+        id: 'N' + naverNo,
+        source: SOURCE.NAVER,
+        naverNo: naverNo,
+        status: STATUS.CONFIRMED,
+        attendeeCount: '',
+        checkedInAt: '',
+        noShowAt: '',
+        naverNoShow: '',
+        naverNoShowAt: '',
+        naverNoShowTries: '',
+        naverNoShowNote: '',
+        createdAt: now,
+        updatedAt: now
+      }, fields);
+      newRows.push(row);
+      byNaverNo[naverNo] = row;
+      summary.created += 1;
+      return;
+    }
+
+    const changes = {};
+    if (existing.naverStatus !== naverStatus) changes.naverStatus = naverStatus;
+    if (existing.status === STATUS.CONFIRMED) {
+      if (naverStatus === STATUS.CANCELLED) {
+        changes.status = STATUS.CANCELLED;
+        summary.cancelled += 1;
+      } else if (date >= today) {
+        ['room', 'date', 'start', 'end', 'booker', 'phoneTail', 'naverHeadcount', 'purpose', 'detailUrl'].forEach(function(key) {
+          if (String(existing[key]) !== String(fields[key]) && fields[key] !== '') changes[key] = fields[key];
+        });
+      }
+    }
+    if (existing.status === STATUS.NO_SHOW && existing.naverNoShow === '대기' && naverStatus === STATUS.NO_SHOW) {
+      changes.naverNoShow = '완료';
+      changes.naverNoShowAt = now;
+    }
+    // 바뀐 것이 없으면 시트에 쓰지 않는다(쓰기 횟수를 줄이려고).
+    if (!Object.keys(changes).length) return;
+    changes.updatedAt = now;
+    changes.lastSyncedAt = now;
+    if (changes.status !== STATUS.CANCELLED) summary.updated += 1;
+    writeRowChanges_(table, existing, changes);
+  });
+
+  if (newRows.length) appendRows_(SHEETS.RESERVATIONS, COLUMNS.reservations, newRows);
+  const closed = closePastDays_();
+  return {
+    ok: true,
+    created: summary.created,
+    updated: summary.updated,
+    cancelled: summary.cancelled,
+    noShows: closed.noShows,
+    skipped: summary.skipped,
+    noShowQueue: naverNoShowQueue_()
+  };
+}
+
+// 네이버에서 노쇼 처리해야 할 예약(최근 며칠 것만, 한 번에 10건).
+function naverNoShowQueue_() {
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const oldest = addDays_(today_(), -CLUB_CONFIG.naverNoShowMaxDays);
+  const now = nowText_();
+  const queue = [];
+  table.rows.forEach(function(row) {
+    if (row.naverNoShow !== '대기') return;
+    if (row.date < oldest) {
+      writeRowChanges_(table, row, {
+        naverNoShow: '실패',
+        naverNoShowNote: CLUB_CONFIG.naverNoShowMaxDays + '일이 지나 자동 처리하지 않음 · 네이버에서 직접 처리해 주세요',
+        updatedAt: now
+      });
+      return;
+    }
+    if (queue.length < 10 && row.detailUrl) {
+      queue.push({ id: row.id, naverNo: row.naverNo, detailUrl: row.detailUrl, date: row.date, start: row.start, end: row.end, room: row.room });
+    }
+  });
+  return queue;
+}
+
+// body.results: [{ id, ok, note }]
+function applyNaverNoShowResults_(body) {
+  const results = Array.isArray(body.results) ? body.results : [];
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const byId = {};
+  table.rows.forEach(function(row) { byId[row.id] = row; });
+  const now = nowText_();
+  let done = 0;
+  let failed = 0;
+  results.forEach(function(result) {
+    const row = byId[str_(result.id)];
+    if (!row || row.naverNoShow !== '대기') return;
+    if (result.ok === true) {
+      writeRowChanges_(table, row, { naverNoShow: '완료', naverNoShowAt: now, naverNoShowNote: '', updatedAt: now });
+      done += 1;
+      return;
+    }
+    const tries = (Number(row.naverNoShowTries) || 0) + 1;
+    const giveUp = tries >= CLUB_CONFIG.naverNoShowMaxTries;
+    writeRowChanges_(table, row, {
+      naverNoShowTries: tries,
+      naverNoShow: giveUp ? '실패' : '대기',
+      naverNoShowNote: str_(result.note).slice(0, 200) + (giveUp ? ' · 네이버에서 직접 처리해 주세요' : ''),
+      updatedAt: now
+    });
+    failed += 1;
+  });
+  return { ok: true, done: done, failed: failed };
+}
+
+function normalizeNaverStatus_(value) {
+  const status = str_(value).replace(/\s+/g, '');
+  if (status.indexOf('취소') !== -1) return STATUS.CANCELLED;
+  if (status.indexOf('노쇼') !== -1) return STATUS.NO_SHOW;
+  if (status.indexOf('완료') !== -1) return '완료';
+  if (status.indexOf('확정') !== -1) return STATUS.CONFIRMED;
+  if (status.indexOf('신청') !== -1) return '신청';
+  return status;
+}
+
+function roomForProduct_(productName) {
+  const name = str_(productName);
+  return CLUB_CONFIG.rooms.filter(function(room) {
+    return new RegExp(room.pattern, 'i').test(name);
+  })[0] || null;
+}
+
+function roomById_(id) {
+  return CLUB_CONFIG.rooms.filter(function(room) { return room.id === id; })[0] || null;
+}
+
+function roomLabel_(id) {
+  const room = roomById_(id);
+  return room ? room.label : id;
+}
+
+// ───────────────────────── 기간별 실적 ─────────────────────────
+
+function createPeriodReportFromMenu() {
+  const ui = SpreadsheetApp.getUi();
+  const first = ui.prompt('기간별 실적 파일', '시작일을 입력해 주세요 (예: 2026-12-01)', ui.ButtonSet.OK_CANCEL);
+  if (first.getSelectedButton() !== ui.Button.OK) return;
+  const second = ui.prompt('기간별 실적 파일', '종료일을 입력해 주세요 (예: 2026-12-31)', ui.ButtonSet.OK_CANCEL);
+  if (second.getSelectedButton() !== ui.Button.OK) return;
+  const result = createPeriodReport_(first.getResponseText(), second.getResponseText(), '메뉴');
+  ui.alert('실적 파일을 만들었어요', result.fileName + '\n' + result.url, ui.ButtonSet.OK);
+}
+
+function createLastMonthReport() {
+  const range = lastMonthRange_(today_());
+  const result = createPeriodReport_(range.start, range.end, '메뉴(지난달)');
+  SpreadsheetApp.getUi().alert('실적 파일을 만들었어요', result.fileName + '\n' + result.url, SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+function createLastMonthReportTrigger() {
+  const range = lastMonthRange_(today_());
+  createPeriodReport_(range.start, range.end, '자동(매달 1일)');
+}
+
+function lastMonthRange_(today) {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const prevYear = month === 1 ? year - 1 : year;
+  const prevMonth = month === 1 ? 12 : month - 1;
+  const start = prevYear + '-' + pad2_(prevMonth) + '-01';
+  const end = addDays_(year + '-' + pad2_(month) + '-01', -1);
+  return { start: start, end: end };
+}
+
+function createPeriodReport_(startInput, endInput, createdBy) {
+  const start = normDate_(startInput);
+  const end = normDate_(endInput);
+  if (!start || !end || end < start) throw new Error('시작일과 종료일을 YYYY-MM-DD 형식으로 입력해 주세요.');
+  if (datesBetween_(start, end).length > 366) throw new Error('기간은 최대 366일까지 고를 수 있어요.');
+  closePastDaysTrigger();
+
+  const reservations = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows;
+  const attendees = readTable_(SHEETS.ATTENDEES, COLUMNS.attendees).rows;
+  const report = buildReportData_(reservations, attendees, start, end);
+
+  const fileName = '동아리실 실적 ' + start + '~' + end;
+  const spreadsheet = SpreadsheetApp.create(fileName);
+  DriveApp.getFileById(spreadsheet.getId()).moveTo(getReportFolder_());
+  const sheets = [
+    ['요약', report.summary],
+    ['일별', report.daily],
+    ['예약 목록', report.reservations],
+    ['출석자 명단', report.attendees]
+  ];
+  sheets.forEach(function(entry, index) {
+    const sheet = index === 0 ? spreadsheet.getSheets()[0].setName(entry[0]) : spreadsheet.insertSheet(entry[0]);
+    const values = entry[1];
+    sheet.getRange(1, 1, values.length, values[0].length).setNumberFormat('@').setValues(values);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, values[0].length).setFontWeight('bold').setBackground('#e8f0fe');
+  });
+
+  const url = spreadsheet.getUrl();
+  appendRows_(SHEETS.REPORTS, COLUMNS.reports, [{
+    createdAt: nowText_(),
+    startDate: start,
+    endDate: end,
+    fileName: fileName,
+    url: url,
+    createdBy: createdBy || ''
+  }]);
+  return { ok: true, fileName: fileName, url: url };
+}
+
+function getReportFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty(PROPS.REPORT_FOLDER_ID);
+  if (id) {
+    try {
+      return DriveApp.getFolderById(id);
+    } catch (error) {
+      // 폴더가 지워졌으면 새로 만든다.
+    }
+  }
+  const folder = DriveApp.createFolder('동아리실 실적');
+  props.setProperty(PROPS.REPORT_FOLDER_ID, folder.getId());
+  return folder;
+}
+
+function bucketHeaders_() {
+  const headers = [];
+  AGE_GROUPS.forEach(function(group) {
+    GENDERS.forEach(function(gender) { headers.push(group + '(' + gender + ')'); });
+  });
+  return headers;
+}
+
+function emptyBuckets_() {
+  return bucketHeaders_().map(function() { return 0; });
+}
+
+function addToBuckets_(buckets, person) {
+  const index = AGE_GROUPS.indexOf(person.ageGroup || ageGroup_(Number(person.age))) * GENDERS.length + GENDERS.indexOf(person.gender);
+  if (index >= 0) buckets[index] += 1;
+}
+
+// 시트에 쓸 2차원 배열(머리글 포함)을 만든다. 계산만 하고 시트는 건드리지 않는다.
+function buildReportData_(reservations, attendees, start, end) {
+  const inRange = function(row) { return row.date >= start && row.date <= end; };
+  const resRows = reservations.filter(inRange);
+  const people = attendees.filter(inRange);
+  const buckets = bucketHeaders_();
+
+  const summaryHeader = ['방', '네이버 예약', '현장 예약', '출석', '노쇼', '취소', '진행 중', '출석률', '이용 인원'].concat(buckets);
+  const summaryRow = function(label, roomRes, roomPeople) {
+    const count = function(test) { return roomRes.filter(test).length; };
+    const attended = count(function(r) { return r.status === STATUS.ATTENDED; });
+    const noShow = count(function(r) { return r.status === STATUS.NO_SHOW; });
+    const counts = emptyBuckets_();
+    roomPeople.forEach(function(person) { addToBuckets_(counts, person); });
+    return [
+      label,
+      count(function(r) { return r.source === SOURCE.NAVER && r.status !== STATUS.CANCELLED; }),
+      count(function(r) { return r.source === SOURCE.WALK_IN; }),
+      attended,
+      noShow,
+      count(function(r) { return r.status === STATUS.CANCELLED; }),
+      count(function(r) { return r.status === STATUS.CONFIRMED; }),
+      attended + noShow ? Math.round((attended / (attended + noShow)) * 1000) / 10 + '%' : '-',
+      roomPeople.length
+    ].concat(counts);
+  };
+  const summary = [summaryHeader];
+  CLUB_CONFIG.rooms.forEach(function(room) {
+    summary.push(summaryRow(
+      room.label,
+      resRows.filter(function(r) { return r.room === room.id; }),
+      people.filter(function(p) { return p.room === room.id; })
+    ));
+  });
+  summary.push(summaryRow('합계', resRows, people));
+
+  const daily = [['날짜', '출석 건수', '노쇼', '이용 인원'].concat(buckets)];
+  datesBetween_(start, end).forEach(function(date) {
+    const dayRes = resRows.filter(function(r) { return r.date === date; });
+    const dayPeople = people.filter(function(p) { return p.date === date; });
+    const counts = emptyBuckets_();
+    dayPeople.forEach(function(person) { addToBuckets_(counts, person); });
+    daily.push([
+      date,
+      dayRes.filter(function(r) { return r.status === STATUS.ATTENDED; }).length,
+      dayRes.filter(function(r) { return r.status === STATUS.NO_SHOW; }).length,
+      dayPeople.length
+    ].concat(counts));
+  });
+
+  const sortByTime = function(a, b) {
+    return (a.date + a.start + a.room).localeCompare(b.date + b.start + b.room);
+  };
+  const reservationTable = [['날짜', '시작', '종료', '방', '출처', '예약자', '상태', '출석 인원', '네이버 예약번호', '네이버 노쇼']];
+  resRows.slice().sort(sortByTime).forEach(function(r) {
+    reservationTable.push([r.date, r.start, r.end, roomLabel_(r.room), r.source, r.booker, r.status, r.attendeeCount || 0, r.naverNo, r.naverNoShow]);
+  });
+
+  const attendeeTable = [['날짜', '시작', '종료', '방', '출처', '이름', '성별', '나이', '연령대', '출석 시각']];
+  people.slice().sort(sortByTime).forEach(function(p) {
+    attendeeTable.push([p.date, p.start, p.end, roomLabel_(p.room), p.source, p.name, p.gender, p.age, p.ageGroup, p.checkedInAt]);
+  });
+
+  return { summary: summary, daily: daily, reservations: reservationTable, attendees: attendeeTable };
+}
+
+// ───────────────────────── 시트 읽기·쓰기 ─────────────────────────
+
+function ensureSheets_() {
+  getSheet_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  getSheet_(SHEETS.ATTENDEES, COLUMNS.attendees);
+  getSheet_(SHEETS.REPORTS, COLUMNS.reports);
+}
+
+// 날짜·시간이 자동으로 날짜 값으로 바뀌지 않게 모든 칸을 '일반 텍스트'로 둔다.
+function getSheet_(name, columns) {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = spreadsheet.getSheetByName(name);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(name);
+    sheet.getRange(1, 1, sheet.getMaxRows(), columns.length).setNumberFormat('@');
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, columns.length).setValues([columns.map(function(column) { return column[1]; })]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, columns.length).setFontWeight('bold').setBackground('#e8f0fe');
+  }
+  return sheet;
+}
+
+// 머리글 이름으로 열을 찾는다(직원이 열 순서를 바꿔도 읽을 수 있게).
+function readTable_(name, columns) {
+  const sheet = getSheet_(name, columns);
+  const values = sheet.getDataRange().getValues();
+  const header = (values[0] || []).map(function(value) { return str_(value); });
+  const index = {};
+  columns.forEach(function(column) { index[column[0]] = header.indexOf(column[1]); });
+  const rows = [];
+  for (let r = 1; r < values.length; r += 1) {
+    const raw = values[r];
+    if (!raw.some(function(value) { return str_(value) !== ''; })) continue;
+    const row = { _row: r + 1 };
+    columns.forEach(function(column) {
+      const key = column[0];
+      const value = index[key] >= 0 ? raw[index[key]] : '';
+      if (key === 'date' || key === 'startDate' || key === 'endDate') row[key] = normDate_(value);
+      else if (key === 'start' || key === 'end') row[key] = normTime_(value);
+      else row[key] = value instanceof Date ? Utilities.formatDate(value, TZ, 'yyyy-MM-dd HH:mm:ss') : str_(value);
+    });
+    rows.push(row);
+  }
+  return { sheet: sheet, columns: columns, index: index, rows: rows };
+}
+
+function writeRowChanges_(table, row, changes) {
+  Object.keys(changes).forEach(function(key) {
+    const column = table.index[key];
+    if (column === undefined || column < 0) return;
+    if (String(row[key]) === String(changes[key])) return;
+    table.sheet.getRange(row._row, column + 1).setValue(changes[key]);
+    row[key] = changes[key];
+  });
+}
+
+function appendRows_(name, columns, objects) {
+  if (!objects.length) return;
+  const sheet = getSheet_(name, columns);
+  const header = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), columns.length)).getValues()[0]
+    .map(function(value) { return str_(value); });
+  const width = header.length;
+  const values = objects.map(function(obj) {
+    const line = [];
+    for (let c = 0; c < width; c += 1) line.push('');
+    columns.forEach(function(column) {
+      const at = header.indexOf(column[1]);
+      if (at >= 0) line[at] = obj[column[0]] === undefined || obj[column[0]] === null ? '' : obj[column[0]];
+    });
+    return line;
+  });
+  const firstRow = sheet.getLastRow() + 1;
+  const needed = firstRow + values.length - 1;
+  if (needed > sheet.getMaxRows()) {
+    const add = needed - sheet.getMaxRows() + 500;
+    sheet.insertRowsAfter(sheet.getMaxRows(), add);
+  }
+  const range = sheet.getRange(firstRow, 1, values.length, width);
+  range.setNumberFormat('@');
+  range.setValues(values);
+}
+
+// ───────────────────────── 공통 ─────────────────────────
+
+function withLock_(callback) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    return callback();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getRequiredProperty_(key) {
+  const value = str_(PropertiesService.getScriptProperties().getProperty(key));
+  if (!value) throw new Error('아직 초기 설정을 하지 않았어요. 시트 메뉴 「동아리실 관리 → 초기 설정」을 먼저 실행해 주세요.');
+  return value;
+}
+
+function newSecret_() {
+  return Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+}
+
+function maskName_(value) {
+  const name = str_(value);
+  if (!name) return '';
+  if (name.indexOf('*') !== -1) return name;
+  if (name.length === 1) return name;
+  if (name.length === 2) return name.charAt(0) + '*';
+  return name.charAt(0) + '*'.repeat(name.length - 2) + name.charAt(name.length - 1);
+}
+
+function today_() {
+  return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+}
+
+function nowText_() {
+  return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss');
+}
+
+function nowMinutes_() {
+  return toMinutes_(Utilities.formatDate(new Date(), TZ, 'HH:mm'));
+}
+
+function toMinutes_(time) {
+  const match = str_(time).match(/^(\d{1,2}):(\d{2})/);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+}
+
+function normDate_(value) {
+  if (value instanceof Date) return Utilities.formatDate(value, TZ, 'yyyy-MM-dd');
+  const match = str_(value).match(/^(\d{4})[-.\/]\s*(\d{1,2})[-.\/]\s*(\d{1,2})/);
+  return match ? match[1] + '-' + pad2_(match[2]) + '-' + pad2_(match[3]) : '';
+}
+
+function normTime_(value) {
+  if (value instanceof Date) return Utilities.formatDate(value, TZ, 'HH:mm');
+  const match = str_(value).match(/^(\d{1,2}):(\d{2})/);
+  if (!match || Number(match[1]) > 24 || Number(match[2]) > 59) return '';
+  return pad2_(match[1]) + ':' + match[2];
+}
+
+function addDays_(date, days) {
+  const parts = date.split('-').map(Number);
+  const value = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return value.getUTCFullYear() + '-' + pad2_(value.getUTCMonth() + 1) + '-' + pad2_(value.getUTCDate());
+}
+
+function datesBetween_(start, end) {
+  const dates = [];
+  for (let date = start; date <= end && dates.length <= 400; date = addDays_(date, 1)) dates.push(date);
+  return dates;
+}
+
+function pad2_(value) {
+  return String(value).padStart(2, '0');
+}
+
+function str_(value) {
+  return value === undefined || value === null ? '' : String(value).trim();
+}

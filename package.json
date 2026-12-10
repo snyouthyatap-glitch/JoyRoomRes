@@ -1,0 +1,18 @@
+{
+  "name": "club-room-management",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Youth Spring Yatap club room timetable, check-in, Naver sync and reports.",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "mock": "node dev/mock-server.js",
+    "naver:setup-login": "node automation/naver-club-sync.js --setup-login",
+    "naver:sync": "node automation/naver-club-sync.js",
+    "naver:sync:headless": "node automation/naver-club-sync.js --headless",
+    "naver:noshow-check": "node automation/naver-club-sync.js --noshow-dry-run",
+    "playwright:install": "playwright install chromium"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.1"
+  }
+}

@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --line: #e3e7ee;
+    --line-strong: #cfd6e0;
+    --text: #1d2530;
+    --muted: #677385;
+    --accent: #2f6fde;
+    --accent-soft: #e7effd;
+    --accent-strong: #1f56b8;
+    --ok: #1f8a5b;
+    --ok-soft: #e3f4ec;
+    --noshow: #8a93a0;
+    --noshow-soft: #eef0f3;
+    --now: #e5484d;
+    --radius: 12px;
+    --row-h: 36px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+  button { font: inherit; color: inherit; }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 16px 24px 12px;
+  }
+  .top h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
+  .top .date { margin: 2px 0 0; color: var(--muted); font-size: 16px; }
+  .guide {
+    flex: 1;
+    margin: 0;
+    font-size: 17px;
+    color: var(--text);
+    text-wrap: balance;
+  }
+  .guide strong { color: var(--accent-strong); }
+  .legend { display: flex; gap: 14px; font-size: 14px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
+  .clock {
+    font-size: 30px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+
+  .banner {
+    margin: 0 24px 8px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #fff4e5;
+    color: #8a4b00;
+    font-size: 15px;
+  }
+  .hidden { display: none !important; }
+
+  .board-wrap { padding: 0 24px 16px; }
+  .board {
+    display: grid;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    position: relative;
+  }
+  .col-head {
+    height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 19px;
+    font-weight: 700;
+    border-bottom: 1px solid var(--line-strong);
+    background: var(--surface);
+  }
+  .col-head + .col-head, .room-body { border-left: 1px solid var(--line); }
+  .time-body, .room-body { position: relative; height: calc(var(--rows) * var(--row-h)); }
+  .time-label {
+    position: absolute;
+    right: 10px;
+    transform: translateY(-50%);
+    font-size: 14px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .time-label.hour { font-weight: 700; color: var(--text); }
+  .time-label:first-child { transform: translateY(2px); }
+
+  .slot {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: var(--row-h);
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+  }
+  .slot.hour { border-top-color: var(--line-strong); }
+  .slot:first-child { border-top: 0; }
+  .slot.free:active { background: var(--accent-soft); }
+  .slot.free .plus {
+    opacity: 0;
+    font-size: 14px;
+    color: var(--accent);
+    transition: opacity 120ms ease;
+  }
+  .slot.free:hover .plus { opacity: 1; }
+  .slot.past {
+    cursor: default;
+    background: repeating-linear-gradient(135deg, #f6f7f9 0 6px, #f0f2f5 6px 12px);
+  }
+
+  .block {
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    border: 0;
+    border-radius: 10px;
+    padding: 8px 10px;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 120ms ease, box-shadow 120ms ease;
+    z-index: 1;
+  }
+  .block:active { transform: scale(0.98); }
+  .block .when { font-size: 14px; font-variant-numeric: tabular-nums; opacity: 0.85; }
+  .block .who { font-size: 18px; font-weight: 700; }
+  .block .state { font-size: 14px; font-weight: 600; }
+  .block .tag {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    font-size: 12px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.7);
+  }
+  /* 1시간 이하 예약은 칸이 낮아서 시각(왼쪽 눈금으로 보인다)을 빼고 이름과 상태만 둔다. */
+  .block.compact { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding: 5px 10px; }
+  .block.compact .when { display: none; }
+  .block.compact .who { font-size: 16px; }
+  .block.confirmed {
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(47, 111, 222, 0.28);
+  }
+  .block.confirmed .tag { background: rgba(255, 255, 255, 0.22); color: #fff; }
+  .block.attended { background: var(--ok-soft); color: #145c3c; box-shadow: inset 0 0 0 1px #bfe3d1; }
+  .block.noshow { background: var(--noshow-soft); color: var(--noshow); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
+
+  .now-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--now);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .now-line::before {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: -4px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--now);
+  }
+
+  /* 입력 창 */
+  .modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(20, 28, 40, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    z-index: 10;
+  }
+  .dialog {
+    width: min(760px, 100%);
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border-radius: 16px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+    overflow: hidden;
+    user-select: text;
+  }
+  .dialog header { padding: 22px 26px 8px; }
+  .dialog h2 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  .dialog header p { margin: 6px 0 0; color: var(--muted); font-size: 16px; text-wrap: pretty; }
+  .dialog .body { padding: 8px 26px 8px; overflow-y: auto; }
+  .dialog footer {
+    display: flex;
+    gap: 12px;
+    justify-content: flex-end;
+    padding: 16px 26px 22px;
+    border-top: 1px solid var(--line);
+  }
+  .field-label { font-size: 15px; font-weight: 700; margin: 16px 0 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    min-width: 76px;
+    min-height: 48px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font-size: 17px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  .stepper { display: inline-flex; align-items: center; gap: 12px; }
+  .stepper button {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font-size: 26px;
+    cursor: pointer;
+  }
+  .stepper button:disabled { opacity: 0.35; cursor: default; }
+  .stepper output { min-width: 64px; text-align: center; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .people { display: flex; flex-direction: column; gap: 10px; }
+  .person {
+    display: grid;
+    grid-template-columns: 32px 1fr auto 110px;
+    gap: 10px;
+    align-items: center;
+  }
+  .person .no { color: var(--muted); font-size: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+  .person input {
+    width: 100%;
+    height: 52px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    padding: 0 14px;
+    font: inherit;
+    font-size: 18px;
+  }
+  .person input:focus-visible, .chip:focus-visible, .stepper button:focus-visible, .btn:focus-visible {
+    outline: 3px solid rgba(47, 111, 222, 0.35);
+    outline-offset: 1px;
+  }
+  .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden; }
+  .seg button {
+    width: 60px;
+    height: 50px;
+    border: 0;
+    background: var(--surface);
+    font-size: 17px;
+    cursor: pointer;
+  }
+  .seg button + button { border-left: 1px solid var(--line-strong); }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 700; }
+  .consent {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    margin: 18px 0 6px;
+    padding: 14px;
+    border-radius: 10px;
+    background: var(--bg);
+    font-size: 15px;
+    line-height: 1.5;
+    cursor: pointer;
+  }
+  .consent input { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--accent); }
+  .error { color: #c62828; font-size: 15px; min-height: 22px; margin: 8px 0 0; }
+  .btn {
+    min-width: 120px;
+    height: 56px;
+    padding: 0 24px;
+    border-radius: 12px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font-size: 18px;
+    cursor: pointer;
+    transition: transform 120ms ease;
+  }
+  .btn:active { transform: scale(0.96); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  .btn.primary:disabled { background: #a9bfe8; border-color: #a9bfe8; cursor: default; transform: none; }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 32px;
+    transform: translate(-50%, 20px);
+    opacity: 0;
+    padding: 16px 24px;
+    border-radius: 12px;
+    background: #1d2530;
+    color: #fff;
+    font-size: 18px;
+    transition: opacity 180ms ease, transform 180ms ease;
+    z-index: 20;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .loading { padding: 80px; text-align: center; color: var(--muted); font-size: 18px; }
+</style>
+</head>
+<body data-kiosk="<?= kioskToken ?>">
+  <div class="top">
+    <div>
+      <h1 id="title">동아리실 오늘 예약</h1>
+      <p class="date" id="dateLabel"></p>
+    </div>
+    <p class="guide">내 예약 칸을 눌러 <strong>출석</strong>하세요 · 빈칸을 누르면 오늘 <strong>바로 예약</strong>할 수 있어요</p>
+    <div class="legend">
+      <span><i style="background:var(--accent)"></i>출석 전</span>
+      <span><i style="background:var(--ok-soft);box-shadow:inset 0 0 0 1px #bfe3d1"></i>출석 완료</span>
+      <span><i style="background:var(--noshow-soft);box-shadow:inset 0 0 0 1px var(--line-strong)"></i>노쇼</span>
+    </div>
+    <div class="clock" id="clock">--:--</div>
+  </div>
+  <p class="banner hidden" id="banner"></p>
+  <div class="board-wrap">
+    <div class="board" id="board"><div class="loading">불러오는 중이에요…</div></div>
+  </div>
+
+  <div class="modal hidden" id="modal" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <form class="dialog" id="dialog" autocomplete="off">
+      <header>
+        <h2 id="dialogTitle"></h2>
+        <p id="dialogSub"></p>
+      </header>
+      <div class="body">
+        <div id="endTimeField" class="hidden">
+          <div class="field-label">끝나는 시간</div>
+          <div class="chips" id="endTimes"></div>
+        </div>
+        <div class="field-label">이용 인원</div>
+        <div class="stepper">
+          <button type="button" id="minus" aria-label="한 명 줄이기">−</button>
+          <output id="count">1</output>
+          <button type="button" id="plus" aria-label="한 명 늘리기">+</button>
+        </div>
+        <div class="field-label">이용하는 사람 모두 입력해 주세요</div>
+        <div class="people" id="people"></div>
+        <label class="consent">
+          <input type="checkbox" id="consent">
+          <span>출석 확인과 이용 실적 집계를 위해 이용자의 <b>이름·성별·나이</b>를 수집해요. 수집한 정보는 출석 확인과 실적 보고에만 써요. 동의합니다.</span>
+        </label>
+        <p class="error" id="formError" role="alert"></p>
+      </div>
+      <footer>
+        <button type="button" class="btn" id="closeBtn">닫기</button>
+        <button type="submit" class="btn primary" id="submitBtn">출석하기</button>
+      </footer>
+    </form>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var KIOSK_TOKEN = document.body.getAttribute("data-kiosk") || "";
+  var REFRESH_MS = 60 * 1000;
+  var IDLE_CLOSE_MS = 2 * 60 * 1000;
+  var WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+
+  var state = {
+    data: null,
+    clockOffsetMin: 0,
+    loadedAt: 0,
+    form: null,
+    idleTimer: 0,
+    busy: false
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function api(action, payload) {
+    return new Promise(function (resolve, reject) {
+      google.script.run
+        .withSuccessHandler(function (result) {
+          if (result && result.ok) resolve(result);
+          else reject(new Error((result && result.error) || "요청을 처리하지 못했어요."));
+        })
+        .withFailureHandler(function (error) {
+          reject(new Error((error && error.message) || "서버에 연결하지 못했어요."));
+        })
+        .kioskApi(KIOSK_TOKEN, action, payload || {});
+    });
+  }
+
+  function toMin(time) {
+    var m = String(time || "").match(/^(\d{1,2}):(\d{2})/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+  }
+  function fromMin(value) {
+    var h = Math.floor(value / 60);
+    var m = value % 60;
+    return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m;
+  }
+  function deviceMinutes() {
+    var d = new Date();
+    return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+  }
+  // 서버(서울 시각) 기준 지금 몇 분인지. 기기 시계가 틀려도 서버 시각을 따른다.
+  function nowMin() {
+    return deviceMinutes() + state.clockOffsetMin;
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function toast(message) {
+    var node = $("toast");
+    node.textContent = message;
+    node.classList.add("show");
+    clearTimeout(node._timer);
+    node._timer = setTimeout(function () { node.classList.remove("show"); }, 3200);
+  }
+
+  function showBanner(message) {
+    $("banner").textContent = message || "";
+    $("banner").classList.toggle("hidden", !message);
+  }
+
+  function load() {
+    return api("today")
+      .then(function (data) {
+        state.data = data;
+        state.clockOffsetMin = data.nowMinutes - Math.floor(deviceMinutes());
+        state.loadedAt = Date.now();
+        showBanner("");
+        render();
+      })
+      .catch(function (error) {
+        showBanner("연결이 잠시 끊겼어요 · 자동으로 다시 시도해요 (" + error.message + ")");
+      });
+  }
+
+  function roomsById() {
+    var map = {};
+    state.data.config.rooms.forEach(function (room) { map[room.id] = room; });
+    return map;
+  }
+
+  function computeRowHeight(rows) {
+    var top = document.querySelector(".top").offsetHeight + ($("banner").offsetHeight || 0);
+    var available = window.innerHeight - top - 48 - 24;
+    return Math.max(30, Math.floor(available / rows));
+  }
+
+  function render() {
+    var data = state.data;
+    if (!data) return;
+    var config = data.config;
+    var open = toMin(config.openTime);
+    var close = toMin(config.closeTime);
+    var slot = config.slotMinutes;
+    var rows = (close - open) / slot;
+    var rowH = computeRowHeight(rows);
+    var now = nowMin();
+
+    $("title").textContent = config.title;
+    var parts = data.date.split("-").map(Number);
+    var weekday = WEEKDAYS[new Date(parts[0], parts[1] - 1, parts[2]).getDay()];
+    $("dateLabel").textContent = parts[1] + "월 " + parts[2] + "일 (" + weekday + ")";
+
+    var board = $("board");
+    board.innerHTML = "";
+    board.style.setProperty("--rows", rows);
+    board.style.setProperty("--row-h", rowH + "px");
+    board.style.gridTemplateColumns = "72px repeat(" + config.rooms.length + ", minmax(150px, 1fr))";
+
+    board.appendChild(el("div", "col-head", ""));
+    config.rooms.forEach(function (room) { board.appendChild(el("div", "col-head", room.label)); });
+
+    var timeBody = el("div", "time-body");
+    for (var i = 0; i < rows; i += 1) {
+      var t = open + i * slot;
+      var label = el("div", "time-label" + (t % 60 === 0 ? " hour" : ""), fromMin(t));
+      label.style.top = i * rowH + "px";
+      timeBody.appendChild(label);
+    }
+    board.appendChild(timeBody);
+
+    config.rooms.forEach(function (room) {
+      var body = el("div", "room-body");
+      var mine = data.reservations.filter(function (r) { return r.room === room.id; });
+
+      for (var s = 0; s < rows; s += 1) {
+        var slotStart = open + s * slot;
+        var covered = mine.some(function (r) { return toMin(r.start) < slotStart + slot && slotStart < toMin(r.end); });
+        if (covered) continue;
+        var past = slotStart + slot <= now;
+        var button = el("button", "slot " + (past ? "past" : "free") + (slotStart % 60 === 0 ? " hour" : ""));
+        button.type = "button";
+        button.style.top = s * rowH + "px";
+        if (past) {
+          button.disabled = true;
+          button.setAttribute("aria-label", room.label + " " + fromMin(slotStart) + " 지난 시간");
+        } else {
+          button.setAttribute("aria-label", room.label + " " + fromMin(slotStart) + " 바로 예약");
+          button.appendChild(el("span", "plus", "+ 바로 예약"));
+          button.addEventListener("click", openWalkIn.bind(null, room, slotStart));
+        }
+        body.appendChild(button);
+      }
+
+      mine.forEach(function (r) {
+        var start = toMin(r.start);
+        var end = toMin(r.end);
+        var cls = r.status === "출석" ? "attended" : r.status === "노쇼" ? "noshow" : "confirmed";
+        var block = el("button", "block " + cls + (end - start <= slot * 2 ? " compact" : ""));
+        block.type = "button";
+        block.style.top = ((start - open) / slot) * rowH + 3 + "px";
+        block.style.height = Math.max(((end - start) / slot) * rowH - 6, 26) + "px";
+        block.appendChild(el("span", "when", r.start + " ~ " + r.end));
+        block.appendChild(el("span", "who", r.booker ? r.booker + " 님" : "예약"));
+        var stateText = r.status === "출석"
+          ? "출석 완료 · " + r.attendeeCount + "명"
+          : r.status === "노쇼" ? "노쇼" : "눌러서 출석하기";
+        block.appendChild(el("span", "state", stateText));
+        if (r.source === "현장") block.appendChild(el("span", "tag", "현장"));
+        block.addEventListener("click", function () {
+          if (r.status === "확정") openCheckIn(room, r);
+          else if (r.status === "출석") toast("이미 출석이 끝난 예약이에요.");
+        });
+        body.appendChild(block);
+      });
+      board.appendChild(body);
+    });
+
+    if (now >= open && now <= close) {
+      var line = el("div", "now-line");
+      line.style.top = 48 + ((now - open) / slot) * rowH + "px";
+      board.appendChild(line);
+    }
+    updateClock();
+  }
+
+  function updateClock() {
+    $("clock").textContent = fromMin(Math.floor(nowMin()) % (24 * 60));
+  }
+
+  // ───── 입력 창 ─────
+
+  function blankPerson() { return { name: "", gender: "", age: "" }; }
+
+  function openCheckIn(room, reservation) {
+    state.form = {
+      mode: "checkIn",
+      room: room,
+      reservation: reservation,
+      people: [],
+      count: Math.min(Math.max(reservation.headcount || 1, 1), room.maxHeadcount)
+    };
+    $("dialogTitle").textContent = room.label + " · " + reservation.start + " ~ " + reservation.end;
+    $("dialogSub").textContent = (reservation.booker ? reservation.booker + " 님 예약이에요. " : "") +
+      "오늘 이용하는 사람 모두의 정보를 입력하면 출석이 끝나요.";
+    $("endTimeField").classList.add("hidden");
+    $("submitBtn").textContent = "출석하기";
+    openModal();
+  }
+
+  function openWalkIn(room, slotStart) {
+    var config = state.data.config;
+    var close = toMin(config.closeTime);
+    var nextStart = state.data.reservations
+      .filter(function (r) { return r.room === room.id && toMin(r.start) >= slotStart + config.slotMinutes; })
+      .reduce(function (min, r) { return Math.min(min, toMin(r.start)); }, close);
+    var limit = Math.min(nextStart, close);
+    var ends = [];
+    for (var t = slotStart + config.slotMinutes; t <= limit; t += config.slotMinutes) ends.push(t);
+    state.form = {
+      mode: "walkIn",
+      room: room,
+      start: slotStart,
+      ends: ends,
+      end: ends[Math.min(1, ends.length - 1)],
+      people: [],
+      count: 1
+    };
+    $("dialogTitle").textContent = room.label + " · " + fromMin(slotStart) + "부터 바로 예약";
+    $("dialogSub").textContent = "끝나는 시간과 이용하는 사람 정보를 입력하면 예약과 출석이 함께 끝나요.";
+    $("endTimeField").classList.remove("hidden");
+    $("submitBtn").textContent = "예약하고 출석하기";
+    renderEndTimes();
+    openModal();
+  }
+
+  function renderEndTimes() {
+    var box = $("endTimes");
+    box.innerHTML = "";
+    state.form.ends.forEach(function (t) {
+      var chip = el("button", "chip", fromMin(t));
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", String(t === state.form.end));
+      chip.addEventListener("click", function () {
+        state.form.end = t;
+        renderEndTimes();
+        validate();
+      });
+      box.appendChild(chip);
+    });
+  }
+
+  function openModal() {
+    $("consent").checked = false;
+    $("formError").textContent = "";
+    renderPeople();
+    $("modal").classList.remove("hidden");
+    resetIdle();
+  }
+
+  function closeModal() {
+    $("modal").classList.add("hidden");
+    state.form = null;
+    clearTimeout(state.idleTimer);
+    $("people").innerHTML = "";
+  }
+
+  // 현장 기기라 입력하다 자리를 떠나면 2분 뒤 창을 닫아 다음 사람이 정보를 보지 않게 한다.
+  function resetIdle() {
+    clearTimeout(state.idleTimer);
+    state.idleTimer = setTimeout(function () {
+      if (state.form && !state.busy) closeModal();
+    }, IDLE_CLOSE_MS);
+  }
+
+  function renderPeople() {
+    var form = state.form;
+    while (form.people.length < form.count) form.people.push(blankPerson());
+    form.people.length = form.count;
+    $("count").textContent = form.count;
+    $("minus").disabled = form.count <= 1;
+    $("plus").disabled = form.count >= form.room.maxHeadcount;
+
+    var box = $("people");
+    box.innerHTML = "";
+    form.people.forEach(function (person, index) {
+      var row = el("div", "person");
+      row.appendChild(el("span", "no", String(index + 1)));
+
+      var name = el("input");
+      name.placeholder = "이름";
+      name.maxLength = 20;
+      name.value = person.name;
+      name.setAttribute("aria-label", (index + 1) + "번째 사람 이름");
+      name.addEventListener("input", function () { person.name = name.value; validate(); });
+      row.appendChild(name);
+
+      var seg = el("div", "seg");
+      ["남", "여"].forEach(function (g) {
+        var b = el("button", "", g);
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(person.gender === g));
+        b.setAttribute("aria-label", (index + 1) + "번째 사람 " + (g === "남" ? "남성" : "여성"));
+        b.addEventListener("click", function () {
+          person.gender = g;
+          Array.prototype.forEach.call(seg.children, function (child) {
+            child.setAttribute("aria-pressed", String(child === b));
+          });
+          validate();
+        });
+        seg.appendChild(b);
+      });
+      row.appendChild(seg);
+
+      var age = el("input");
+      age.placeholder = "나이";
+      age.inputMode = "numeric";
+      age.maxLength = 2;
+      age.value = person.age;
+      age.setAttribute("aria-label", (index + 1) + "번째 사람 나이");
+      age.addEventListener("input", function () {
+        age.value = age.value.replace(/\D/g, "").slice(0, 2);
+        person.age = age.value;
+        validate();
+      });
+      row.appendChild(age);
+      box.appendChild(row);
+    });
+    validate();
+  }
+
+  function personProblem(person, index) {
+    var label = (index + 1) + "번째 사람의 ";
+    if (!person.name.trim()) return label + "이름을 입력해 주세요.";
+    if (!person.gender) return label + "성별을 골라 주세요.";
+    var age = Number(person.age);
+    if (!person.age || age < 1 || age > 99) return label + "나이를 입력해 주세요.";
+    return "";
+  }
+
+  function validate() {
+    var form = state.form;
+    if (!form) return false;
+    var problem = "";
+    form.people.some(function (person, index) {
+      problem = personProblem(person, index);
+      return Boolean(problem);
+    });
+    if (!problem && form.mode === "walkIn" && !form.end) problem = "끝나는 시간을 골라 주세요.";
+    if (!problem && !$("consent").checked) problem = "개인정보 수집·이용에 동의해 주세요.";
+    $("submitBtn").disabled = Boolean(problem) || state.busy;
+    $("submitBtn").title = problem;
+    return !problem;
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    if (!validate() || state.busy) return;
+    var form = state.form;
+    var attendees = form.people.map(function (p) {
+      return { name: p.name.trim(), gender: p.gender, age: Number(p.age) };
+    });
+    var request = form.mode === "checkIn"
+      ? api("checkIn", { reservationId: form.reservation.id, attendees: attendees, consent: true })
+      : api("walkIn", { room: form.room.id, start: fromMin(form.start), end: fromMin(form.end), attendees: attendees, consent: true });
+
+    state.busy = true;
+    $("submitBtn").disabled = true;
+    $("submitBtn").textContent = "저장하는 중…";
+    $("formError").textContent = "";
+    request
+      .then(function (result) {
+        var mode = form.mode;
+        closeModal();
+        toast(mode === "checkIn"
+          ? "출석했어요 · " + result.attendeeCount + "명"
+          : "예약과 출석이 끝났어요 · " + result.attendeeCount + "명");
+        return load();
+      })
+      .catch(function (error) {
+        $("formError").textContent = error.message;
+      })
+      .then(function () {
+        state.busy = false;
+        if (state.form) {
+          $("submitBtn").textContent = state.form.mode === "checkIn" ? "출석하기" : "예약하고 출석하기";
+          validate();
+        }
+      });
+  }
+
+  $("minus").addEventListener("click", function () {
+    if (state.form.count > 1) { state.form.count -= 1; renderPeople(); }
+  });
+  $("plus").addEventListener("click", function () {
+    if (state.form.count < state.form.room.maxHeadcount) { state.form.count += 1; renderPeople(); }
+  });
+  $("consent").addEventListener("change", validate);
+  $("closeBtn").addEventListener("click", closeModal);
+  $("dialog").addEventListener("submit", submit);
+  ["input", "click", "keydown", "touchstart"].forEach(function (type) {
+    $("modal").addEventListener(type, resetIdle, { passive: true });
+  });
+  $("modal").addEventListener("click", function (event) {
+    if (event.target === $("modal") && !state.busy) closeModal();
+  });
+  window.addEventListener("resize", render);
+
+  setInterval(function () {
+    updateClock();
+    if (!state.form) render();
+  }, 20 * 1000);
+  setInterval(function () {
+    if (!state.form && !state.busy) load();
+  }, REFRESH_MS);
+
+  load();
+})();
+</script>
+</body>
+</html>

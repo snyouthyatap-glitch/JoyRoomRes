@@ -1,0 +1,4 @@
+node_modules/
+outputs/
+automation/config.json
+automation/.naver-state/
