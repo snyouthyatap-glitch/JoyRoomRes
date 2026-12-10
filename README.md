@@ -16,11 +16,11 @@
 | 부분 | 파일 | 실행 위치 |
 |---|---|---|
 | 서버 | `apps-script/Code.gs` | 구글 Apps Script(구글 시트에 연결) |
-| 현장 시간표 화면 | `apps-script/Kiosk.html` | 같은 Apps Script 웹 앱이 내보낸다 |
+| 현장 시간표 화면 | `index.html`, `js/config.js` | GitHub Pages |
 | 네이버 동기화·노쇼 처리 | `automation/naver-club-sync.js` | 네이버에 로그인한 Windows PC |
 | 모의 서버·테스트 | `dev/`, `test/` | 개발 PC |
 
-현장 화면은 Apps Script가 직접 내보낸다. 그래서 GitHub Pages가 필요 없고, 이용자 정보가 주소창(URL)에 실리지 않는다.
+현장 화면은 GitHub Pages로 띄우고, 서버(Apps Script 웹 앱)에는 POST로 요청한다. 출석자 이름·나이가 요청 주소(URL)에 실리지 않게 하려는 것이다. 저장소는 공개여도 된다. 비밀값(현장키·동기화 키)은 코드에 없고 Apps Script의 Script Properties에만 있다.
 
 ## 시트 구성
 
@@ -38,12 +38,14 @@
 
 1. 동아리실 담당 구글 계정으로 새 구글 시트를 만든다.
 2. `확장 프로그램 → Apps Script`를 연다. `Code.gs`에 `apps-script/Code.gs` 내용을 붙여넣는다.
-3. `+ → HTML`로 파일을 만들고 이름을 `Kiosk`로 한다. 내용은 `apps-script/Kiosk.html`이다.
-4. 시트를 새로고침한 뒤 메뉴 `동아리실 관리 → 초기 설정`을 실행하고 권한을 허용한다. 이때 나오는 **동기화 키**를 적어 둔다.
-5. Apps Script에서 `배포 → 새 배포 → 웹 앱`을 고른다. 실행 사용자는 '나', 액세스 권한은 '모든 사용자'로 한다. 배포 후 나오는 **웹 앱 주소**(`…/exec`)를 적어 둔다.
-6. 시트 메뉴 `동아리실 관리 → 현장 화면 주소 보기`에서 나온 주소를 현장 태블릿·PC에서 열어 둔다. 전체 화면(F11)으로 두면 좋다.
+3. 시트를 새로고침한 뒤 메뉴 `동아리실 관리 → 초기 설정`을 실행하고 권한을 허용한다. 이때 나오는 **동기화 키**를 적어 둔다.
+4. Apps Script에서 `배포 → 새 배포 → 웹 앱`을 고른다. 실행 사용자는 '나', 액세스 권한은 '모든 사용자'로 한다. 배포 후 나오는 **웹 앱 주소**(`…/exec`)를 적어 둔다.
+5. `js/config.js`의 `appsScriptUrl`에 웹 앱 주소를 넣고 GitHub에 올린다.
+6. GitHub 저장소 `Settings → Pages`에서 `main` 브랜치, `/ (root)`를 고른다. 잠시 뒤 `https://계정.github.io/club-room-management/` 주소가 생긴다.
+7. 이 Pages 주소를 `Code.gs` 맨 위 `CLUB_CONFIG.kioskPageUrl`에 넣고 Apps Script를 새 버전으로 다시 배포한다.
+8. 시트 메뉴 `동아리실 관리 → 현장 화면 주소 보기`에서 나온 주소(`…?k=현장키`)를 현장 태블릿·PC에서 한 번 연다. 현장키는 그 기기에 저장되고 주소창에서는 지워진다. 이후에는 키 없는 Pages 주소로 열어도 된다. 전체 화면(F11)으로 두면 좋다.
 
-동기화 키와 현장 화면 주소는 공개된 곳(GitHub 등)에 올리지 않는다. 새어 나갔다면 메뉴에서 새로 발급한다.
+동기화 키와 `?k=`가 붙은 현장 화면 주소는 공개된 곳(GitHub 등)에 올리지 않는다. 새어 나갔다면 메뉴에서 새로 발급하고, 현장 기기에서 새 주소를 한 번 다시 연다.
 
 ### 2. 네이버 동기화 PC
 
@@ -90,9 +92,10 @@ powershell -ExecutionPolicy Bypass -File automation\register-sync-task.ps1
 
 ## 코드를 바꾼 뒤
 
+- 현장 화면(`index.html`, `js/`)은 `main`에 올리면 GitHub Pages에 바로 반영된다.
 - Apps Script 코드는 GitHub에 올려도 자동으로 반영되지 않는다. 편집기에 다시 붙여넣고 `배포 → 배포 관리 → 수정 → 새 버전`으로 배포한다. 웹 앱 주소는 그대로다.
 - 테스트: `npm test`
-- 모의 서버: `npm run mock`을 실행하고 `http://127.0.0.1:8790/?k=dev-kiosk`를 연다. 가상 시트는 `http://127.0.0.1:8790/sheet`에 있다. 실제 시트와 네이버에는 아무것도 보내지 않는다.
+- 모의 서버: `npm run mock`을 실행하고 `http://127.0.0.1:8790/?k=dev-kiosk`를 연다. 내 컴퓨터에서 열면 `js/config.js`가 모의 서버로 요청을 보낸다. 가상 시트는 `http://127.0.0.1:8790/sheet`에 있다. 실제 시트와 네이버에는 아무것도 보내지 않는다.
 - 동기화 점검(모의 서버로 보내기):
   ```powershell
   $env:CLUB_SYNC_KEY='dev-sync'; node automation/naver-club-sync.js --from-file 예시.json --apps-script-url http://127.0.0.1:8790/exec

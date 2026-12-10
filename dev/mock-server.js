@@ -1,4 +1,5 @@
-// 동아리실 모의 서버: 실제 구글 시트 없이 현장 시간표 화면을 내 컴퓨터에서 써 본다.
+// 동아리실 모의 서버: 실제 구글 시트 없이 현장 시간표 화면(index.html)을 내 컴퓨터에서 써 본다.
+// 화면은 GitHub Pages처럼 정적 파일로 내보내고, /exec는 Apps Script 웹 앱처럼 POST를 받는다.
 //   npm run mock
 //   현장 화면:  http://127.0.0.1:8790/?k=dev-kiosk
 //   가상 시트:  http://127.0.0.1:8790/sheet
@@ -13,7 +14,12 @@ const { createVirtualAppsScript } = require("./virtual-apps-script");
 const PORT = Number(process.env.MOCK_PORT || 8790);
 const KIOSK_TOKEN = "dev-kiosk";
 const SYNC_KEY = "dev-sync";
-const KIOSK_FILE = path.join(__dirname, "..", "apps-script", "Kiosk.html");
+const ROOT = path.join(__dirname, "..");
+const STATIC_FILES = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/index.html": ["index.html", "text/html; charset=utf-8"],
+  "/js/config.js": ["js/config.js", "text/javascript; charset=utf-8"],
+};
 
 const app = createVirtualAppsScript({ properties: { KIOSK_TOKEN, SYNC_KEY } });
 app.context.ensureSheets_();
@@ -57,28 +63,6 @@ function seed() {
   });
 }
 
-function kioskPage() {
-  const shim = `<script>
-  // 모의 서버용: google.script.run 대신 /kiosk-api로 보낸다.
-  window.google = { script: { get run() {
-    var ok = function () {}, fail = function () {};
-    var runner = {
-      withSuccessHandler: function (f) { ok = f; return runner; },
-      withFailureHandler: function (f) { fail = f; return runner; },
-      kioskApi: function () {
-        fetch("/kiosk-api", { method: "POST", body: JSON.stringify(Array.prototype.slice.call(arguments)) })
-          .then(function (r) { return r.json(); }).then(ok, fail);
-      }
-    };
-    return runner;
-  } } };
-  </script>`;
-  return fs
-    .readFileSync(KIOSK_FILE, "utf8")
-    .replace("<?= kioskToken ?>", KIOSK_TOKEN)
-    .replace("</head>", `<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>동아리실 (모의 서버)</title>\n${shim}\n</head>`);
-}
-
 function escapeHtml(value) {
   return String(value).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
 }
@@ -106,21 +90,10 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
-    if (req.method === "GET" && url.pathname === "/") {
-      if (url.searchParams.get("k") !== KIOSK_TOKEN) {
-        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("현장에 비치된 기기에서 열어 주세요. (모의 서버 주소: /?k=dev-kiosk)");
-        return;
-      }
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(kioskPage());
-      return;
-    }
-    if (req.method === "POST" && url.pathname === "/kiosk-api") {
-      const [token, action, payload] = JSON.parse(await readBody(req));
-      const result = JSON.parse(JSON.stringify(app.context.kioskApi(token, action, payload)));
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(result));
+    if (req.method === "GET" && STATIC_FILES[url.pathname]) {
+      const [file, type] = STATIC_FILES[url.pathname];
+      res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" });
+      res.end(fs.readFileSync(path.join(ROOT, file)));
       return;
     }
     if (req.method === "POST" && url.pathname === "/exec") {

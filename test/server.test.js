@@ -34,7 +34,11 @@ function post(app, body) {
   return JSON.parse(output.getContent());
 }
 
-const kiosk = (app, action, payload) => app.context.kioskApi("kiosk", action, payload);
+// 현장 화면처럼 POST로 보낸다(GitHub Pages index.html과 같은 모양).
+function kiosk(app, action, payload, kioskToken = "kiosk") {
+  const output = app.context.doPost({ postData: { contents: JSON.stringify({ kioskToken, action, payload }) } });
+  return JSON.parse(output.getContent());
+}
 const people = (n) => Array.from({ length: n }, (_, i) => ({ name: `사람${i + 1}`, gender: i % 2 ? "여" : "남", age: 21 + i * 10 }));
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const reservations = (app) => plain(app.context.readTable_("예약", app.constants.COLUMNS.reservations).rows);
@@ -76,7 +80,8 @@ test("현장 화면: 오늘 예약을 가린 이름으로 보여 주고 연락�
   assert.equal(today.config.rooms.length, 5);
   assert.equal(today.reservations[0].booker, "김*늘");
   assert.equal("phoneTail" in today.reservations[0], false);
-  assert.equal(app.context.kioskApi("wrong", "today").ok, false);
+  assert.match(kiosk(app, "today", {}, "wrong").error, /현장 화면 주소/);
+  assert.match(kiosk(app, "today", {}, "sync").error, /현장 화면 주소/);
 });
 
 test("출석: 동의와 인원 정보를 확인하고, 출석자 명단을 남긴다", () => {

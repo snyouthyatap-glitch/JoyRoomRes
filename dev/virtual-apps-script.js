@@ -262,13 +262,6 @@ function createServices(spreadsheet, properties, drive) {
         return chain;
       },
     },
-    HtmlService: {
-      createHtmlOutput(html) {
-        const output = { html, setTitle: () => output, addMetaTag: () => output, getContent: () => html };
-        return output;
-      },
-      createTemplateFromFile() { throw new Error("모의 서버는 Kiosk.html을 직접 내보낸다."); },
-    },
     Session: { getScriptTimeZone: () => "Asia/Seoul" },
     Logger: { log: (...args) => console.log("[Logger]", ...args) },
   };

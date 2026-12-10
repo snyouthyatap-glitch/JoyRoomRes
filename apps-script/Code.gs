@@ -1,8 +1,9 @@
 // 청년이봄 야탑 동아리실 예약·출석 관리 서버 (Google Apps Script)
 //
-// 이 파일(Code.gs)과 Kiosk.html을 Apps Script 편집기에 붙여넣고 웹 앱으로 배포한다.
-// - 현장 시간표 화면: 웹 앱 주소 + ?k=현장키 (doGet → Kiosk.html)
-// - 네이버 동기화 PC: 웹 앱 주소로 POST (doPost, 동기화 키 필요)
+// 이 파일(Code.gs)을 Apps Script 편집기에 붙여넣고 웹 앱으로 배포한다.
+// - 현장 시간표 화면: GitHub Pages(index.html)가 웹 앱 주소로 POST한다(현장키 필요).
+//   이용자 정보가 주소(URL)에 실리지 않도록 GET·JSONP는 쓰지 않는다.
+// - 네이버 동기화 PC: 웹 앱 주소로 POST한다(동기화 키 필요).
 // - 시트 메뉴 '동아리실 관리': 초기 설정, 키 재발급, 기간별 실적 파일 만들기
 //
 // 비밀값(현장키, 동기화 키)은 Script Properties에만 둔다. 이 파일에 적지 않는다.
@@ -13,6 +14,8 @@ const TZ = 'Asia/Seoul';
 // pattern: 네이버 상품명에서 방을 찾는 정규식(대소문자 무시).
 const CLUB_CONFIG = {
   title: '동아리실 오늘 예약',
+  // 현장 화면(GitHub Pages) 주소. 예: 'https://계정.github.io/club-room-management/'
+  kioskPageUrl: '',
   openTime: '09:00',
   closeTime: '22:00',
   slotMinutes: 30,
@@ -135,7 +138,7 @@ function setupClubRoom() {
       '2) 매일 0시에 지난 예약을 노쇼로 정리하고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
       '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
       props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
-      '현장 화면 주소는 웹 앱으로 배포한 뒤 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
+      '현장 화면 주소는 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
       '두 값 모두 GitHub 등 공개된 곳에 올리지 마세요.',
     SpreadsheetApp.getUi().ButtonSet.OK
   );
@@ -143,12 +146,12 @@ function setupClubRoom() {
 
 function showKioskUrl() {
   const token = getRequiredProperty_(PROPS.KIOSK_TOKEN);
-  const serviceUrl = ScriptApp.getService().getUrl();
+  const pageUrl = CLUB_CONFIG.kioskPageUrl;
   SpreadsheetApp.getUi().alert(
     '현장 화면 주소',
-    serviceUrl
-      ? serviceUrl + '?k=' + token + '\n\n현장 태블릿·PC에서 이 주소를 열어 두세요. 공개된 곳에 올리지 마세요.'
-      : '아직 웹 앱으로 배포하지 않았어요. 「배포 → 새 배포 → 웹 앱」으로 배포한 뒤 다시 눌러 주세요.',
+    pageUrl
+      ? pageUrl + '?k=' + token + '\n\n현장 태블릿·PC에서 이 주소를 한 번 열면 기기에 저장돼요. 공개된 곳에 올리지 마세요.'
+      : 'Code.gs 맨 위 CLUB_CONFIG.kioskPageUrl에 GitHub Pages 주소를 먼저 넣어 주세요.\n현장키: ' + token,
     SpreadsheetApp.getUi().ButtonSet.OK
   );
 }
@@ -198,34 +201,20 @@ function closePastDaysNow() {
 
 // ───────────────────────── 현장 시간표 화면 ─────────────────────────
 
-function doGet(e) {
-  const token = str_(e && e.parameter && e.parameter.k);
-  const stored = str_(PropertiesService.getScriptProperties().getProperty(PROPS.KIOSK_TOKEN));
-  if (!stored || token !== stored) {
-    return HtmlService.createHtmlOutput(
-      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-        '<p style="font-family:sans-serif;font-size:20px;padding:32px">현장에 비치된 기기에서 열어 주세요.</p>'
-    ).setTitle('동아리실 예약');
-  }
-  const template = HtmlService.createTemplateFromFile('Kiosk');
-  template.kioskToken = token;
-  return template.evaluate()
-    .setTitle(CLUB_CONFIG.title)
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
+function doGet() {
+  return ContentService.createTextOutput('동아리실 서버가 동작 중이에요.').setMimeType(ContentService.MimeType.TEXT);
 }
 
-// Kiosk.html이 google.script.run.kioskApi(...)로 부른다.
+const KIOSK_ACTIONS = ['today', 'checkIn', 'walkIn'];
+
+// 현장 화면(index.html)의 요청. doPost가 부른다.
 function kioskApi(token, action, payload) {
-  try {
-    requireKioskToken_(token);
-    const data = payload || {};
-    if (action === 'today') return kioskToday_();
-    if (action === 'checkIn') return withLock_(function() { return checkIn_(data); });
-    if (action === 'walkIn') return withLock_(function() { return walkIn_(data); });
-    throw new Error('지원하지 않는 요청입니다.');
-  } catch (error) {
-    return { ok: false, error: error.message || String(error) };
-  }
+  requireKioskToken_(token);
+  const data = payload || {};
+  if (action === 'today') return kioskToday_();
+  if (action === 'checkIn') return withLock_(function() { return checkIn_(data); });
+  if (action === 'walkIn') return withLock_(function() { return walkIn_(data); });
+  throw new Error('지원하지 않는 요청입니다.');
 }
 
 function requireKioskToken_(token) {
@@ -430,12 +419,18 @@ function closePastDays_() {
   return { ok: true, noShows: noShows };
 }
 
-// ───────────────────────── 네이버 동기화 (PC → 서버) ─────────────────────────
+// ───────────────────────── POST 요청 (현장 화면·동기화 PC) ─────────────────────────
 
+// 현장 화면: { kioskToken, action: today|checkIn|walkIn, payload }
+// 동기화 PC: { key, action: syncNaver|naverNoShowResult, ... }
 function doPost(e) {
   let result;
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (KIOSK_ACTIONS.indexOf(body.action) !== -1) {
+      result = kioskApi(body.kioskToken, body.action, body.payload);
+      return json_(result);
+    }
     const stored = getRequiredProperty_(PROPS.SYNC_KEY);
     if (str_(body.key) !== stored) throw new Error('동기화 키가 맞지 않아요.');
     if (body.action === 'syncNaver') {
@@ -448,7 +443,11 @@ function doPost(e) {
   } catch (error) {
     result = { ok: false, error: error.message || String(error) };
   }
-  return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+  return json_(result);
+}
+
+function json_(payload) {
+  return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
 }
 
 // body.reservations: [{ naverNo, status, productName, date, start, end, booker, phoneTail, headcount, purpose, detailUrl }]

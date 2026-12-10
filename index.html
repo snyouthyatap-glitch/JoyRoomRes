@@ -1,8 +1,10 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-<base target="_top">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="robots" content="noindex">
+<title>동아리실 오늘 예약</title>
 <style>
   :root {
     --bg: #f4f6f9;
@@ -328,8 +330,9 @@
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .loading { padding: 80px; text-align: center; color: var(--muted); font-size: 18px; }
 </style>
+<script src="js/config.js"></script>
 </head>
-<body data-kiosk="<?= kioskToken ?>">
+<body>
   <div class="top">
     <div>
       <h1 id="title">동아리실 오늘 예약</h1>
@@ -385,7 +388,7 @@
 (function () {
   "use strict";
 
-  var KIOSK_TOKEN = document.body.getAttribute("data-kiosk") || "";
+  var TOKEN_KEY = "club-room-kiosk-token";
   var REFRESH_MS = 60 * 1000;
   var IDLE_CLOSE_MS = 2 * 60 * 1000;
   var WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
@@ -401,18 +404,46 @@
 
   var $ = function (id) { return document.getElementById(id); };
 
+  // 현장키: 처음 한 번 주소(?k=…)로 열면 이 기기에 저장하고, 주소창에서는 지운다.
+  function readKioskToken() {
+    var params = new URLSearchParams(location.search);
+    var fromUrl = params.get("k");
+    if (fromUrl) {
+      try { localStorage.setItem(TOKEN_KEY, fromUrl); } catch (e) { /* 저장 못 해도 이번에는 쓴다 */ }
+      params.delete("k");
+      var query = params.toString();
+      history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + location.hash);
+      return fromUrl;
+    }
+    try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; }
+  }
+  var KIOSK_TOKEN = readKioskToken();
+  var API_URL = (window.CLUB_ROOM_CONFIG && window.CLUB_ROOM_CONFIG.appsScriptUrl) || "";
+
+  // 이용자 정보가 주소(URL)에 남지 않도록 POST 본문으로 보낸다.
+  // Content-Type을 text/plain으로 두어야 브라우저가 사전 요청(preflight) 없이 Apps Script로 보낸다.
   function api(action, payload) {
-    return new Promise(function (resolve, reject) {
-      google.script.run
-        .withSuccessHandler(function (result) {
-          if (result && result.ok) resolve(result);
-          else reject(new Error((result && result.error) || "요청을 처리하지 못했어요."));
-        })
-        .withFailureHandler(function (error) {
-          reject(new Error((error && error.message) || "서버에 연결하지 못했어요."));
-        })
-        .kioskApi(KIOSK_TOKEN, action, payload || {});
-    });
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 30000) : 0;
+    return fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ kioskToken: KIOSK_TOKEN, action: action, payload: payload || {} }),
+      redirect: "follow",
+      cache: "no-store",
+      signal: controller ? controller.signal : undefined
+    })
+      .then(function (response) { return response.json(); }, function () {
+        throw new Error("서버에 연결하지 못했어요.");
+      })
+      .then(function (result) {
+        clearTimeout(timer);
+        if (result && result.ok) return result;
+        throw new Error((result && result.error) || "요청을 처리하지 못했어요.");
+      }, function (error) {
+        clearTimeout(timer);
+        throw error;
+      });
   }
 
   function toMin(time) {
@@ -789,6 +820,14 @@
     if (event.target === $("modal") && !state.busy) closeModal();
   });
   window.addEventListener("resize", render);
+
+  if (!KIOSK_TOKEN || !API_URL) {
+    $("board").innerHTML = "";
+    $("board").appendChild(el("div", "loading", !API_URL
+      ? "js/config.js에 Apps Script 웹 앱 주소를 넣어 주세요."
+      : "현장에 비치된 기기에서 열어 주세요."));
+    return;
+  }
 
   setInterval(function () {
     updateClock();
