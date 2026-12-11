@@ -17,6 +17,7 @@ const CLUB_CONFIG = {
   // 현장 화면(GitHub Pages) 주소.
   kioskPageUrl: 'https://snyouthyatap-glitch.github.io/JoyRoomRes/',
   openTime: '09:00',
+  // 운영 종료 시각. 이때까지 출석 정보가 없는 예약은 노쇼가 된다.
   closeTime: '22:00',
   slotMinutes: 30,
   rooms: [
@@ -119,7 +120,7 @@ function onOpen() {
     .addSeparator()
     .addItem('기간별 실적 파일 만들기', 'createPeriodReportFromMenu')
     .addItem('지난달 실적 파일 만들기', 'createLastMonthReport')
-    .addItem('지난 예약 노쇼 지금 정리', 'closePastDaysNow')
+    .addItem('끝난 예약 노쇼 지금 정리', 'closePastDaysNow')
     .addSeparator()
     .addItem('현장 화면 주소 새로 발급', 'rotateKioskToken')
     .addItem('동기화 키 새로 발급', 'rotateSyncKey')
@@ -135,7 +136,7 @@ function setupClubRoom() {
   SpreadsheetApp.getUi().alert(
     '동아리실 초기 설정을 마쳤어요',
     '1) 시트(예약·출석자·실적 파일)를 만들었어요.\n' +
-      '2) 매일 0시에 지난 예약을 노쇼로 정리하고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
+      '2) 운영이 끝나면(' + CLUB_CONFIG.closeTime + ') 출석하지 않은 예약을 노쇼로 바꾸고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
       '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
       props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
       '현장 화면 주소는 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
@@ -196,7 +197,7 @@ function closePastDaysTrigger() {
 
 function closePastDaysNow() {
   const result = withLock_(function() { return closePastDays_(); });
-  SpreadsheetApp.getUi().alert('지난 예약 중 출석하지 않은 ' + result.noShows + '건을 노쇼로 바꿨어요.');
+  SpreadsheetApp.getUi().alert('운영이 끝난 예약 중 출석하지 않은 ' + result.noShows + '건을 노쇼로 바꿨어요.');
 }
 
 // ───────────────────────── 현장 시간표 화면 ─────────────────────────
@@ -225,7 +226,8 @@ function requireKioskToken_(token) {
 function kioskToday_() {
   const today = today_();
   let table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
-  if (table.rows.some(function(row) { return isPastPending_(row, today); })) {
+  const nowMin = nowMinutes_();
+  if (table.rows.some(function(row) { return isNoShowDue_(row, today, nowMin); })) {
     withLock_(function() { return closePastDays_(); });
     table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   }
@@ -389,22 +391,24 @@ function ageGroup_(age) {
 
 // ───────────────────────── 노쇼 정리 ─────────────────────────
 
-function isPastPending_(row, today) {
-  return row.status === STATUS.CONFIRMED && row.date && row.date < today;
+// 출석 정보 없이 운영 시간(closeTime)이 끝난 확정 예약은 노쇼다. 지난 날짜도 마찬가지다.
+// 네이버는 다음 날 아침 예약을 저절로 '완료'로 바꾸고 그 뒤에는 노쇼 처리를 받지 않으므로,
+// 당일 운영 종료 직후에 판단해야 동기화 PC가 그날 안에 네이버에도 노쇼 처리할 수 있다.
+// 네이버의 '완료'는 저절로 바뀐 것이라 출석으로 치지 않는다. 출석은 현장 화면 입력으로만 판단한다.
+function isNoShowDue_(row, today, nowMin) {
+  if (row.status !== STATUS.CONFIRMED || !row.date) return false;
+  if (row.date < today) return true;
+  return row.date === today && nowMin >= toMinutes_(CLUB_CONFIG.closeTime);
 }
 
-// 지난 날짜의 확정 예약을 정리한다. 출석 정보가 없으면 노쇼, 네이버에서 이미 이용완료·노쇼면 그대로 따른다.
 function closePastDays_() {
   const today = today_();
+  const nowMin = nowMinutes_();
   const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   const now = nowText_();
   let noShows = 0;
   table.rows.forEach(function(row) {
-    if (!isPastPending_(row, today)) return;
-    if (row.naverStatus === '완료') {
-      writeRowChanges_(table, row, { status: STATUS.ATTENDED, checkedInAt: '네이버 이용완료', updatedAt: now });
-      return;
-    }
+    if (!isNoShowDue_(row, today, nowMin)) return;
     const isNaver = row.source === SOURCE.NAVER;
     const alreadyNoShowOnNaver = row.naverStatus === STATUS.NO_SHOW;
     writeRowChanges_(table, row, {
@@ -560,6 +564,14 @@ function naverNoShowQueue_() {
   const queue = [];
   table.rows.forEach(function(row) {
     if (row.naverNoShow !== '대기') return;
+    if (row.naverStatus === '완료') {
+      writeRowChanges_(table, row, {
+        naverNoShow: '실패',
+        naverNoShowNote: '네이버가 이미 자동으로 완료 처리해 노쇼로 바꿀 수 없어요',
+        updatedAt: now
+      });
+      return;
+    }
     if (row.date < oldest) {
       writeRowChanges_(table, row, {
         naverNoShow: '실패',

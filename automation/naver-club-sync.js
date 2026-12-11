@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // 네이버 예약 → 동아리실 시트 동기화, 그리고 지난 예약 노쇼 처리.
 //
-// 1) 네이버 '예약자관리'에서 [동아리실] 상품의 최근 7일~오늘 예약을 읽는다.
-// 2) Apps Script 서버로 보낸다. 서버는 오늘 이후 확정 예약을 시트에 넣고, 지난 예약 중 출석 없는 것을 노쇼로 바꾼다.
+// 1) 네이버 '예약자관리'에서 [동아리실] 상품의 오늘 예약을 읽는다.
+//    (네이버 목록은 한 화면에 50건까지만 보여 주므로 여러 날을 한꺼번에 읽지 않는다.)
+// 2) Apps Script 서버로 보낸다. 서버는 오늘 확정 예약을 시트에 넣고, 운영 종료(22시) 뒤 출석 없는 예약을 노쇼로 바꾼다.
 // 3) 서버가 돌려준 '네이버 노쇼 대기' 예약을 네이버 상세 화면에서 노쇼 처리하고 결과를 서버에 알린다.
 //
 //   node automation/naver-club-sync.js --setup-login     처음 한 번: 열린 크롬에서 네이버 로그인
@@ -22,9 +23,10 @@ const STATE_DIR = path.join(__dirname, ".naver-state");
 const DETAIL_CACHE_FILE = path.join(OUTPUT_DIR, "naver-detail-cache.json");
 const LOG_FILE = path.join(OUTPUT_DIR, "naver-club-sync.log");
 const DEFAULT_BASE_URL = "https://partner.booking.naver.com/bizes/1002115/booking-list-view";
-const PAST_DAYS = 7;
+const LIST_PAGE_LIMIT = 50;
 const DETAIL_FETCH_LIMIT = 15;
-const NO_SHOW_BUTTON = /^\s*노쇼(\s*처리)?\s*$/;
+// 예약 상세 패널의 '노쇼' 버튼(확정 예약에만 있다. 네이버가 다음 날 아침 자동 완료하면 사라진다).
+const NO_SHOW_SELECTOR = "[data-tst_click_link='noshow'], a[href$='/noshow'], button:has-text('노쇼')";
 
 function readConfigFile() {
   try {
@@ -138,11 +140,23 @@ async function isNaverLoginPage(page) {
   return page.locator("#id, input[name='id'], input[name='pw'], #pw").first().isVisible().catch(() => false);
 }
 
+function isBookingListPage(page) {
+  try {
+    const url = new URL(page.url());
+    return url.hostname === "partner.booking.naver.com" && url.pathname.includes("booking-list-view");
+  } catch {
+    return false;
+  }
+}
+
 async function setupLogin(page, timeoutMs) {
   console.log("열린 크롬에서 네이버에 로그인해 주세요. 예약자관리 화면이 보이면 자동으로 저장하고 끝나요.");
   const deadline = Date.now() + Math.max(timeoutMs, 10 * 60 * 1000);
   while (Date.now() < deadline) {
-    if (!(await isNaverLoginPage(page)) && page.url().includes("booking-list-view")) {
+    // 로그인 화면 주소에도 돌아갈 주소(booking-list-view)가 들어 있으므로, 실제로 예약 사이트에 있는지 본다.
+    if (isBookingListPage(page) && !(await isNaverLoginPage(page))) {
+      await page.waitForTimeout(2000);
+      if (!isBookingListPage(page)) continue;
       console.log("로그인을 저장했어요.");
       return;
     }
@@ -377,25 +391,31 @@ async function markNoShowOnNaver(context, config, item) {
     await waitForPageReady(page, config.timeoutMs);
     if (await isNaverLoginPage(page)) return { id: item.id, ok: false, note: "네이버 로그인이 필요해요" };
 
-    const button = page.getByRole("button", { name: NO_SHOW_BUTTON }).first();
+    const button = page.locator(NO_SHOW_SELECTOR).first();
     if (!(await button.isVisible().catch(() => false))) {
       const text = await page.locator("body").innerText().catch(() => "");
       if (/노쇼\s*(처리\s*)?(완료|됨)/.test(text)) return { id: item.id, ok: true, note: "이미 노쇼 처리됨" };
+      if (/진행이력\s*완료[^]{0,40}시스템자동/.test(text)) {
+        return { id: item.id, ok: false, note: "네이버가 이미 자동으로 완료 처리해 노쇼로 바꿀 수 없어요" };
+      }
       return { id: item.id, ok: false, note: "노쇼 버튼을 찾지 못했어요(네이버 화면 확인 필요)" };
     }
     if (config.noShowDryRun) return { id: item.id, ok: false, dryRun: true, note: "버튼 확인만 함(--noshow-dry-run)" };
 
+    // 상세 패널의 '노쇼' 링크 → '노쇼' 패널(노쇼 안내 문구 + 아래 초록 '노쇼' 버튼) → 버튼을 눌러야 처리된다.
     page.once("dialog", (dialog) => dialog.accept().catch(() => {}));
     await button.click({ timeout: config.timeoutMs });
-    await page.waitForTimeout(1000);
-    const confirm = page.getByRole("button", { name: /^\s*(확인|노쇼\s*처리|예)\s*$/ }).last();
-    if (await confirm.isVisible().catch(() => false)) {
-      await confirm.click({ timeout: config.timeoutMs });
-      await page.waitForTimeout(1500);
+    await page.waitForURL(/\/noshow(\?|$)/, { timeout: config.timeoutMs }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const confirm = page.locator("button").filter({ hasText: /^\s*노쇼\s*$/ }).last();
+    if (!(await confirm.isVisible().catch(() => false))) {
+      return { id: item.id, ok: false, note: "노쇼 화면의 확인 버튼을 찾지 못했어요(네이버 화면 확인 필요)" };
     }
-    await page.reload({ waitUntil: "domcontentloaded", timeout: config.timeoutMs });
+    await confirm.click({ timeout: config.timeoutMs });
+    await page.waitForTimeout(2500);
+    await page.goto(item.detailUrl, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
     await waitForPageReady(page, config.timeoutMs);
-    const stillThere = await page.getByRole("button", { name: NO_SHOW_BUTTON }).first().isVisible().catch(() => false);
+    const stillThere = await page.locator(NO_SHOW_SELECTOR).first().isVisible().catch(() => false);
     return stillThere
       ? { id: item.id, ok: false, note: "노쇼 버튼을 눌렀지만 상태가 바뀌지 않았어요" }
       : { id: item.id, ok: true };
@@ -408,17 +428,18 @@ async function markNoShowOnNaver(context, config, item) {
 
 async function readNaver(context, page, config) {
   const today = seoulDate();
-  const from = seoulDate(-PAST_DAYS);
+  const from = today;
   await page.goto(listUrl(config.baseUrl, from, today), { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
   await waitForPageReady(page, config.timeoutMs);
   await tryCredentialLogin(page, config);
-  if (!page.url().includes("booking-list-view")) {
+  if (!isBookingListPage(page)) {
     await page.goto(listUrl(config.baseUrl, from, today), { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
     await waitForPageReady(page, config.timeoutMs);
   }
   const products = await selectClubProducts(page, config.productKeyword, config.timeoutMs);
   const rows = (await collectRows(page)).filter((row) => row.rawText.includes(config.productKeyword));
-  log(`네이버 목록: 상품 ${products}개, 예약 ${rows.length}건 (${from} ~ ${today})`);
+  log(`네이버 목록: 상품 ${products}개, 오늘(${today}) 예약 ${rows.length}건`);
+  if (rows.length >= LIST_PAGE_LIMIT) log(`주의: 목록이 ${LIST_PAGE_LIMIT}건으로 잘렸을 수 있어요. 뒤쪽 예약이 빠졌는지 확인해 주세요.`);
   const detailed = await enrichWithDetails(context, config, rows);
   return detailed.map((row) => toUploadItem(row, today, config.productKeyword)).filter(Boolean);
 }

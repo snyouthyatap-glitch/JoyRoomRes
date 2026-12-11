@@ -180,13 +180,30 @@ test("노쇼: 네이버 처리에 세 번 실패하면 '실패'로 두고 더 �
   assert.equal(post(app, { action: "syncNaver", reservations: [] }).noShowQueue.length, 0);
 });
 
-test("노쇼: 네이버에서 이미 이용완료·노쇼면 그대로 따른다", () => {
+test("노쇼: 운영 종료(22시)가 되면 그날 출석 없는 예약이 노쇼가 되고, 그 전에는 출석할 수 있다", () => {
+  const app = setup(`${TODAY}T21:50:00+09:00`);
+  post(app, {
+    action: "syncNaver",
+    reservations: [naver("1001", "Moi 1", "13:00", "15:00"), naver("1002", "Joy 1", "15:00", "17:00")],
+  });
+  assert.equal(post(app, { action: "syncNaver", reservations: [] }).noShows, 0);
+  assert.equal(kiosk(app, "checkIn", { reservationId: "N1002", consent: true, attendees: people(1) }).ok, true);
+
+  app.clock.set(`${TODAY}T22:00:00+09:00`);
+  const today = kiosk(app, "today");
+  assert.deepEqual(today.reservations.map((r) => r.status).sort(), ["노쇼", "출석"]);
+  const result = post(app, { action: "syncNaver", reservations: [] });
+  assert.deepEqual(result.noShowQueue.map((q) => q.naverNo), ["1001"]);
+  assert.match(kiosk(app, "checkIn", { reservationId: "N1001", consent: true, attendees: people(1) }).error, /노쇼/);
+});
+
+test("노쇼: 네이버의 자동 '완료'는 출석으로 치지 않고, 이미 노쇼면 그대로 따른다", () => {
   const app = setup();
   post(app, {
     action: "syncNaver",
     reservations: [naver("1001", "Moi 1", "13:00", "15:00"), naver("1002", "Joy 1", "15:00", "17:00")],
   });
-  app.clock.set("2026-12-11T08:00:00+09:00");
+  app.clock.set("2026-12-11T10:00:00+09:00");
   const result = post(app, {
     action: "syncNaver",
     reservations: [
@@ -196,7 +213,9 @@ test("노쇼: 네이버에서 이미 이용완료·노쇼면 그대로 따른다
   });
   assert.equal(result.noShowQueue.length, 0);
   const rows = reservations(app);
-  assert.equal(rows.find((r) => r.naverNo === "1001").status, "출석");
+  const autoDone = rows.find((r) => r.naverNo === "1001");
+  assert.deepEqual([autoDone.status, autoDone.naverNoShow], ["노쇼", "실패"]);
+  assert.match(autoDone.naverNoShowNote, /자동으로 완료/);
   const noShow = rows.find((r) => r.naverNo === "1002");
   assert.deepEqual([noShow.status, noShow.naverNoShow], ["노쇼", "완료"]);
 });
