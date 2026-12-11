@@ -14,8 +14,8 @@ const TZ = 'Asia/Seoul';
 // pattern: 네이버 상품명에서 방을 찾는 정규식(대소문자 무시).
 const CLUB_CONFIG = {
   title: '동아리실 오늘 예약',
-  // 현장 화면(GitHub Pages) 주소. 예: 'https://계정.github.io/club-room-management/'
-  kioskPageUrl: '',
+  // 현장 화면(GitHub Pages) 주소.
+  kioskPageUrl: 'https://snyouthyatap-glitch.github.io/JoyRoomRes/',
   openTime: '09:00',
   closeTime: '22:00',
   slotMinutes: 30,

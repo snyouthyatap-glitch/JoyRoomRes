@@ -1,4 +1,4 @@
-# 청년이봄 야탑 동아리실 예약·출석 관리
+# 청년이봄 야탑 동아리실 예약·출석 관리 (JoyRoomRes)
 
 동아리실(Moi 1·2, Joy 1·2·3)의 네이버 예약을 현장 시간표로 보여 주고, 출석·당일 예약·노쇼·실적을 관리한다.
 
@@ -41,8 +41,8 @@
 3. 시트를 새로고침한 뒤 메뉴 `동아리실 관리 → 초기 설정`을 실행하고 권한을 허용한다. 이때 나오는 **동기화 키**를 적어 둔다.
 4. Apps Script에서 `배포 → 새 배포 → 웹 앱`을 고른다. 실행 사용자는 '나', 액세스 권한은 '모든 사용자'로 한다. 배포 후 나오는 **웹 앱 주소**(`…/exec`)를 적어 둔다.
 5. `js/config.js`의 `appsScriptUrl`에 웹 앱 주소를 넣고 GitHub에 올린다.
-6. GitHub 저장소 `Settings → Pages`에서 `main` 브랜치, `/ (root)`를 고른다. 잠시 뒤 `https://계정.github.io/club-room-management/` 주소가 생긴다.
-7. 이 Pages 주소를 `Code.gs` 맨 위 `CLUB_CONFIG.kioskPageUrl`에 넣고 Apps Script를 새 버전으로 다시 배포한다.
+6. GitHub 저장소 `Settings → Pages`에서 `main` 브랜치, `/ (root)`를 고른다. 잠시 뒤 `https://snyouthyatap-glitch.github.io/JoyRoomRes/` 주소가 생긴다.
+7. 이 Pages 주소는 `Code.gs` 맨 위 `CLUB_CONFIG.kioskPageUrl`에 이미 들어 있다. 저장소 이름을 바꾸면 여기도 고친다.
 8. 시트 메뉴 `동아리실 관리 → 현장 화면 주소 보기`에서 나온 주소(`…?k=현장키`)를 현장 태블릿·PC에서 한 번 연다. 현장키는 그 기기에 저장되고 주소창에서는 지워진다. 이후에는 키 없는 Pages 주소로 열어도 된다. 전체 화면(F11)으로 두면 좋다.
 
 동기화 키와 `?k=`가 붙은 현장 화면 주소는 공개된 곳(GitHub 등)에 올리지 않는다. 새어 나갔다면 메뉴에서 새로 발급하고, 현장 기기에서 새 주소를 한 번 다시 연다.
