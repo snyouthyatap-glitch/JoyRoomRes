@@ -23,7 +23,7 @@ if (-not (Test-Path (Join-Path $root 'automation\config.json'))) {
 $node = (Get-Command node -ErrorAction Stop).Source
 $script = Join-Path $root 'automation\naver-club-sync.js'
 
-$action = New-ScheduledTaskAction -Execute $node -Argument "`"$script`" --headless" -WorkingDirectory $root
+$action = New-ScheduledTaskAction -Execute $node -Argument "--use-system-ca `"$script`" --headless" -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddHours(7) -RepetitionInterval (New-TimeSpan -Minutes $Minutes)
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 8)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings `
