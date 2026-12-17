@@ -9,6 +9,7 @@ function setup(now = `${TODAY}T10:05:00+09:00`) {
   app.clock.set(now);
   app.properties.KIOSK_TOKEN = "kiosk";
   app.properties.SYNC_KEY = "sync";
+  app.properties.NAVER_NO_SHOW = "켜짐";
   app.context.ensureSheets_();
   return app;
 }
@@ -266,4 +267,17 @@ test("실적: 지난달 기간 계산", () => {
   const app = setup();
   assert.deepEqual({ ...app.context.lastMonthRange_("2026-01-01") }, { start: "2025-12-01", end: "2025-12-31" });
   assert.deepEqual({ ...app.context.lastMonthRange_("2026-03-01") }, { start: "2026-02-01", end: "2026-02-28" });
+});
+
+test("노쇼: 네이버 노쇼가 꺼져 있으면 시트에서만 노쇼가 되고, 나중에 켜도 지난 예약은 처리하지 않는다", () => {
+  const app = setup(`${TODAY}T21:50:00+09:00`);
+  delete app.properties.NAVER_NO_SHOW;
+  post(app, { action: "syncNaver", reservations: [naver("1001", "Moi 1", "13:00", "15:00")] });
+  app.clock.set(`${TODAY}T22:00:00+09:00`);
+  assert.equal(post(app, { action: "syncNaver", reservations: [] }).noShowQueue.length, 0);
+  const row = reservations(app)[0];
+  assert.deepEqual([row.status, row.naverNoShow], ["노쇼", "안 함"]);
+
+  app.properties.NAVER_NO_SHOW = "켜짐";
+  assert.equal(post(app, { action: "syncNaver", reservations: [] }).noShowQueue.length, 0);
 });

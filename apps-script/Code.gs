@@ -35,7 +35,9 @@ const CLUB_CONFIG = {
 const PROPS = {
   KIOSK_TOKEN: 'KIOSK_TOKEN',
   SYNC_KEY: 'SYNC_KEY',
-  REPORT_FOLDER_ID: 'REPORT_FOLDER_ID'
+  REPORT_FOLDER_ID: 'REPORT_FOLDER_ID',
+  // '켜짐'일 때만 동기화 PC가 네이버에서 노쇼 처리한다. 없거나 다른 값이면 꺼짐(기본).
+  NAVER_NO_SHOW: 'NAVER_NO_SHOW'
 };
 
 const SHEETS = {
@@ -121,6 +123,7 @@ function onOpen() {
     .addItem('기간별 실적 파일 만들기', 'createPeriodReportFromMenu')
     .addItem('지난달 실적 파일 만들기', 'createLastMonthReport')
     .addItem('끝난 예약 노쇼 지금 정리', 'closePastDaysNow')
+    .addItem('네이버 노쇼 자동 처리 켜기/끄기', 'toggleNaverNoShow')
     .addSeparator()
     .addItem('현장 화면 주소 새로 발급', 'rotateKioskToken')
     .addItem('동기화 키 새로 발급', 'rotateSyncKey')
@@ -167,6 +170,26 @@ function rotateKioskToken() {
   if (answer !== ui.Button.YES) return;
   PropertiesService.getScriptProperties().setProperty(PROPS.KIOSK_TOKEN, newSecret_());
   showKioskUrl();
+}
+
+function isNaverNoShowOn_() {
+  return PropertiesService.getScriptProperties().getProperty(PROPS.NAVER_NO_SHOW) === '켜짐';
+}
+
+function toggleNaverNoShow() {
+  const ui = SpreadsheetApp.getUi();
+  const on = isNaverNoShowOn_();
+  const answer = ui.alert(
+    '네이버 노쇼 자동 처리',
+    '지금: ' + (on ? '켜짐' : '꺼짐') + '\n\n' +
+      (on
+        ? '끄면 시트에서만 노쇼로 바뀌고 네이버는 그대로 둬요. 끌까요?'
+        : '켜면 출석 없이 끝난 네이버 예약을 동기화 PC가 네이버에서도 노쇼 처리해요(예약자에게 노쇼 알림이 가요). 동기화 PC가 그날 밤에 켜져 있어야 해요. 켤까요?'),
+    ui.ButtonSet.YES_NO
+  );
+  if (answer !== ui.Button.YES) return;
+  PropertiesService.getScriptProperties().setProperty(PROPS.NAVER_NO_SHOW, on ? '꺼짐' : '켜짐');
+  ui.alert('네이버 노쇼 자동 처리가 ' + (on ? '꺼졌어요.' : '켜졌어요.'));
 }
 
 function rotateSyncKey() {
@@ -406,6 +429,7 @@ function closePastDays_() {
   const nowMin = nowMinutes_();
   const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   const now = nowText_();
+  const naverNoShowOn = isNaverNoShowOn_();
   let noShows = 0;
   table.rows.forEach(function(row) {
     if (!isNoShowDue_(row, today, nowMin)) return;
@@ -414,7 +438,8 @@ function closePastDays_() {
     writeRowChanges_(table, row, {
       status: STATUS.NO_SHOW,
       noShowAt: now,
-      naverNoShow: isNaver ? (alreadyNoShowOnNaver ? '완료' : '대기') : '',
+      // 꺼져 있을 때 노쇼가 된 예약은 '안 함'으로 둬서, 나중에 켜도 지난 예약이 한꺼번에 처리되지 않게 한다.
+      naverNoShow: isNaver ? (alreadyNoShowOnNaver ? '완료' : (naverNoShowOn ? '대기' : '안 함')) : '',
       naverNoShowAt: alreadyNoShowOnNaver ? now : '',
       updatedAt: now
     });
@@ -558,6 +583,7 @@ function syncNaver_(body) {
 
 // 네이버에서 노쇼 처리해야 할 예약(최근 며칠 것만, 한 번에 10건).
 function naverNoShowQueue_() {
+  if (!isNaverNoShowOn_()) return [];
   const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   const oldest = addDays_(today_(), -CLUB_CONFIG.naverNoShowMaxDays);
   const now = nowText_();
