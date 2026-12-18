@@ -4,7 +4,7 @@
 
 ## 지금 운영 상태
 - 현장 화면: GitHub Pages `https://snyouthyatap-glitch.github.io/JoyRoomRes/` (`index.html`, `js/config.js`).
-  - 현장 기기는 갤럭시 탭 S6 Lite. 설치형 웹앱(PWA, `manifest.webmanifest`·`sw.js`)으로 전체 화면에 띄우고 안드로이드 '앱 고정'으로 묶는 방식이다(README 참고).
+  - 현장 기기는 갤럭시 탭 S6 Lite. 설치형 웹앱(PWA, `manifest.webmanifest`·`sw.js`)으로 세로 전체 화면에 띄우고 안드로이드 '앱 고정'으로 묶는 방식이다(README 참고).
   - 앱은 10분마다 `index.html`이 바뀌었는지 보고 입력 중이 아니면 저절로 새로고침한다.
 - 서버: Apps Script 웹 앱(`apps-script/Code.gs`). 주소는 `js/config.js`에 있다.
   - **`Code.gs`를 고치면 사용자가 직접 붙여넣고 배포해야 한다.** 절차: Apps Script에 붙여넣기 → 저장 → 배포 관리 → 연필 → 새 버전 → 배포.

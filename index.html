@@ -337,6 +337,31 @@
     pointer-events: none;
   }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* 세로 화면(현장 태블릿 세로 고정): 머리 부분을 두 줄로 나누고, 방 다섯 칸이 화면 폭에 들어가게 줄인다. */
+  @media (orientation: portrait) {
+    .top {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      grid-template-areas: "title clock" "guide guide" "legend legend";
+      gap: 8px 16px;
+      padding: 16px 16px 10px;
+    }
+    .top > div:first-child { grid-area: title; }
+    .clock { grid-area: clock; align-self: start; font-size: 34px; }
+    .guide { grid-area: guide; font-size: 16px; }
+    .legend { grid-area: legend; }
+    .banner { margin: 0 16px 8px; }
+    .board-wrap { padding: 0 12px 12px; }
+    .col-head { font-size: 17px; }
+    .time-label { right: 6px; font-size: 13px; }
+    .block { left: 4px; right: 4px; padding: 6px 8px; }
+    .block .who { font-size: 16px; overflow-wrap: anywhere; }
+    .block .when, .block .state { font-size: 13px; }
+    .block.compact { padding: 4px 8px; }
+    .block.compact .who { font-size: 15px; }
+    .slot.free .plus { font-size: 13px; }
+  }
   .loading { padding: 80px; text-align: center; color: var(--muted); font-size: 18px; }
 </style>
 <script src="js/config.js"></script>
@@ -525,7 +550,8 @@
 
   function computeRowHeight(rows) {
     var top = document.querySelector(".top").offsetHeight + ($("banner").offsetHeight || 0);
-    var available = window.innerHeight - top - 48 - 24;
+    var bottom = window.innerHeight > window.innerWidth ? 12 : 16;
+    var available = window.innerHeight - top - 48 - bottom - 8;
     return Math.max(30, Math.floor(available / rows));
   }
 
@@ -549,7 +575,8 @@
     board.innerHTML = "";
     board.style.setProperty("--rows", rows);
     board.style.setProperty("--row-h", rowH + "px");
-    board.style.gridTemplateColumns = "72px repeat(" + config.rooms.length + ", minmax(150px, 1fr))";
+    var portrait = window.innerHeight > window.innerWidth;
+    board.style.gridTemplateColumns = (portrait ? "56px" : "72px") + " repeat(" + config.rooms.length + ", minmax(0, 1fr))";
 
     board.appendChild(el("div", "col-head", ""));
     config.rooms.forEach(function (room) { board.appendChild(el("div", "col-head", room.label)); });
