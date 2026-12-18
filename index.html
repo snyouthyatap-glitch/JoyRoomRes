@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="robots" content="noindex">
+<meta name="theme-color" content="#2f6fde">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <title>동아리실 오늘 예약</title>
 <style>
   :root {
@@ -401,6 +406,8 @@
 
   var TOKEN_KEY = "club-room-kiosk-token";
   var REFRESH_MS = 60 * 1000;
+  // 화면 코드가 바뀌었는지(GitHub에 새로 올렸는지) 확인하는 간격. 바뀌었으면 입력 중이 아닐 때 저절로 새로고침한다.
+  var UPDATE_CHECK_MS = 10 * 60 * 1000;
   var IDLE_CLOSE_MS = 2 * 60 * 1000;
   var WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
   var AGE_GROUPS = ["초등", "중등", "고등", "성인"];
@@ -609,6 +616,49 @@
       board.appendChild(line);
     }
     updateClock();
+  }
+
+  // ───── 앱(설치형 웹앱)으로 쓸 때 ─────
+
+  function setupApp() {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("sw.js").catch(function () { /* 없어도 화면은 동작한다 */ });
+    }
+    keepScreenOn();
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") keepScreenOn();
+    });
+    watchForNewVersion();
+  }
+
+  // 현장 기기라 화면이 꺼지지 않게 한다(지원하는 브라우저에서만).
+  function keepScreenOn() {
+    if (!navigator.wakeLock || document.visibilityState !== "visible") return;
+    navigator.wakeLock.request("screen").catch(function () { /* 배터리 절약 모드 등에서는 안 될 수 있다 */ });
+  }
+
+  function textHash(text) {
+    var hash = 0;
+    for (var i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    return hash;
+  }
+
+  // 앱은 계속 켜 두므로, 새 화면 코드를 올리면 기기에서 새로고침하지 않아도 바뀌게 한다.
+  function watchForNewVersion() {
+    var current = null;
+    function check() {
+      fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" })
+        .then(function (response) { return response.ok ? response.text() : null; })
+        .then(function (text) {
+          if (!text) return;
+          var hash = textHash(text);
+          if (current === null) current = hash;
+          else if (hash !== current && !state.form && !state.busy) location.reload();
+        })
+        .catch(function () { /* 인터넷이 끊기면 다음에 다시 본다 */ });
+    }
+    check();
+    setInterval(check, UPDATE_CHECK_MS);
   }
 
   function updateClock() {
@@ -866,6 +916,8 @@
     if (event.target === $("modal") && !state.busy) closeModal();
   });
   window.addEventListener("resize", render);
+
+  setupApp();
 
   if (!KIOSK_TOKEN || !API_URL) {
     $("board").innerHTML = "";
