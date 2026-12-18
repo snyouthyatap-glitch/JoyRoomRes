@@ -305,6 +305,17 @@
   .consent input { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--accent); }
   /* 오류 문구는 아래 버튼 줄에 둔다. 입력 칸이 길어 스크롤해도 눌렀을 때 바로 보이게. */
   .error { flex: 1; align-self: center; color: #c62828; font-size: 16px; font-weight: 600; margin: 0; text-wrap: pretty; }
+
+  /* 입력 창 안의 내용은 가운데에 모은다. */
+  .dialog header, .dialog .body { text-align: center; }
+  .dialog .field-label { display: block; }
+  .chips, .people .person { justify-content: center; }
+  .text-input { text-align: center; max-width: 520px; }
+  .person .no { width: auto; min-width: 24px; }
+  .consent { justify-content: center; text-align: left; max-width: 620px; margin-left: auto; margin-right: auto; }
+  .dialog footer { flex-wrap: wrap; justify-content: center; }
+  .dialog footer .error { flex-basis: 100%; text-align: center; }
+  .dialog footer .error:empty { display: none; }
   .btn {
     min-width: 120px;
     height: 56px;
