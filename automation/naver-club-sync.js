@@ -9,6 +9,8 @@
 //   node automation/naver-club-sync.js --setup-login     처음 한 번: 열린 크롬에서 네이버 로그인
 //   node automation/naver-club-sync.js                   동기화 + 노쇼 처리
 //   node automation/naver-club-sync.js --noshow-dry-run  노쇼 버튼을 찾기만 하고 누르지 않음(처음 확인용)
+//   node automation/naver-club-sync.js --if-due          작업 스케줄러용(1분마다): 시트에서 '지금 네이버 동기화'를
+//                                                        눌렀거나 지난 동기화에서 10분이 지났을 때만 동기화한다
 //   node automation/naver-club-sync.js --help
 
 const fs = require("fs");
@@ -22,6 +24,11 @@ const OUTPUT_DIR = path.join(ROOT, "outputs");
 const STATE_DIR = path.join(__dirname, ".naver-state");
 const DETAIL_CACHE_FILE = path.join(OUTPUT_DIR, "naver-detail-cache.json");
 const LOG_FILE = path.join(OUTPUT_DIR, "naver-club-sync.log");
+const LAST_SYNC_FILE = path.join(OUTPUT_DIR, "naver-club-last-sync.json");
+// --if-due일 때 시트 요청이 없어도 이만큼 지나면 동기화한다(스케줄러가 1분마다 깨우므로 조금 일찍 잡는다).
+const DUE_INTERVAL_MS = 9.5 * 60 * 1000;
+// 상세 화면에서 읽는 항목이 바뀌면 올린다. 저장해 둔 상세 결과를 다시 읽게 된다.
+const DETAIL_CACHE_VERSION = 2;
 const DEFAULT_BASE_URL = "https://partner.booking.naver.com/bizes/1002115/booking-list-view";
 const LIST_PAGE_LIMIT = 50;
 const DETAIL_FETCH_LIMIT = 15;
@@ -53,6 +60,7 @@ function parseArgs(argv) {
     noShow: file.naverNoShow !== false,
     noShowDryRun: false,
     upload: true,
+    ifDue: false,
     fromFile: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -62,6 +70,7 @@ function parseArgs(argv) {
     else if (arg === "--no-noshow") out.noShow = false;
     else if (arg === "--noshow-dry-run") out.noShowDryRun = true;
     else if (arg === "--no-upload") out.upload = false;
+    else if (arg === "--if-due") out.ifDue = true;
     else if (arg === "--from-file") out.fromFile = path.resolve(argv[++i]);
     else if (arg === "--apps-script-url") out.appsScriptUrl = argv[++i];
     else if (arg === "--help") {
@@ -80,6 +89,7 @@ function printHelp() {
   --no-noshow         네이버 노쇼 처리를 하지 않는다
   --noshow-dry-run    노쇼 버튼을 찾기만 하고 누르지 않는다(처음 확인용)
   --no-upload         서버로 보내지 않고 outputs/naver-club-sync.json에만 저장
+  --if-due            시트의 '지금 네이버 동기화' 요청이 있거나 10분이 지났을 때만 동기화(작업 스케줄러용)
   --from-file <json>  네이버를 열지 않고 저장해 둔 결과를 보낸다(점검용)
   --apps-script-url   설정 파일 대신 이 주소로 보낸다
 
@@ -328,6 +338,9 @@ function parseDetail(fields) {
     detailProductName: fieldValue(fields, /^상품$/),
     detailUseDateTime: fieldValue(fields, /^이용일시$/),
     detailPurpose: fieldValue(fields, /^이용 목적$/),
+    // 예약자입력정보: "동아리명(소속 동아리일 경우에만 작성)", "야탑유스센터 동아리 소속 여부"
+    detailClubName: fieldValue(fields, /^동아리\s*명/),
+    detailClubMember: fieldValue(fields, /동아리\s*소속\s*여부/),
     detailHeadcount: headcount ? Number(headcount) : null,
   };
 }
@@ -355,7 +368,7 @@ async function enrichWithDetails(context, config, rows) {
   for (const row of rows) {
     const detailUrl = new URL(row.detailPath, config.baseUrl).toString();
     const cached = cache[row.reservationNo];
-    if (cached && cached.signature === row.rawText) {
+    if (cached && cached.signature === row.rawText && cached.version === DETAIL_CACHE_VERSION) {
       cached.seenAt = new Date().toISOString();
       out.push({ ...row, ...cached.parsed, detailUrl });
       continue;
@@ -370,7 +383,7 @@ async function enrichWithDetails(context, config, rows) {
       await page.goto(detailUrl, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
       await waitForPageReady(page, config.timeoutMs);
       const parsed = parseDetail(await collectDetailFields(page));
-      cache[row.reservationNo] = { signature: row.rawText, parsed, seenAt: new Date().toISOString() };
+      cache[row.reservationNo] = { signature: row.rawText, version: DETAIL_CACHE_VERSION, parsed, seenAt: new Date().toISOString() };
       out.push({ ...row, ...parsed, detailUrl });
     } catch (error) {
       log(`상세 화면을 읽지 못함 ${row.reservationNo}: ${error.message}`);
@@ -444,9 +457,53 @@ async function readNaver(context, page, config) {
   return detailed.map((row) => toUploadItem(row, today, config.productKeyword)).filter(Boolean);
 }
 
+// 마지막으로 동기화를 '시작한' 시각. 실패해도 남겨서, 네이버 로그인이 풀렸을 때 1분마다 크롬을 띄우지 않게 한다.
+function readLastAttempt() {
+  try {
+    return Date.parse(JSON.parse(fs.readFileSync(LAST_SYNC_FILE, "utf8")).startedAt) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastAttempt() {
+  fs.writeFileSync(LAST_SYNC_FILE, JSON.stringify({ startedAt: new Date().toISOString() }), "utf8");
+}
+
+// 서버가 주는 요청 시각("2026-12-18 14:05:09", 서울 시각) → 밀리초
+function parseSeoulTime(text) {
+  return Date.parse(String(text || "").replace(" ", "T") + "+09:00") || 0;
+}
+
+// --if-due: 지금 동기화할 차례인지 본다.
+// - 시트에서 '지금 네이버 동기화'를 누른 뒤 아직 동기화를 시작하지 않았으면 바로 한다.
+// - 아니면 지난 동기화 시작에서 10분이 지났을 때 한다(서버에 물어보지 못해도 이 간격은 지킨다).
+async function checkDue(config) {
+  const lastAttempt = readLastAttempt();
+  let requestedAt = "";
+  try {
+    requestedAt = (await postToServer(config, { action: "syncStatus" })).requestedAt || "";
+  } catch (error) {
+    if (!/지원하지 않는 요청/.test(error.message)) log(`동기화 요청 확인 실패: ${error.message}`);
+  }
+  if (requestedAt && parseSeoulTime(requestedAt) > lastAttempt) {
+    return { due: true, requestedAt, reason: `시트에서 요청(${requestedAt})` };
+  }
+  if (Date.now() - lastAttempt >= DUE_INTERVAL_MS) return { due: true, requestedAt, reason: "" };
+  return { due: false };
+}
+
 async function main() {
   const config = parseArgs(process.argv.slice(2));
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+
+  let handledRequest = "";
+  if (config.ifDue && !config.setupLogin && !config.fromFile) {
+    const due = await checkDue(config);
+    if (!due.due) return;
+    handledRequest = due.requestedAt;
+    if (due.reason) log(`지금 동기화: ${due.reason}`);
+  }
 
   if (config.fromFile) {
     const items = JSON.parse(fs.readFileSync(config.fromFile, "utf8")).reservations || [];
@@ -456,6 +513,7 @@ async function main() {
   }
 
   const { chromium } = loadPlaywright();
+  if (!config.setupLogin) writeLastAttempt();
   fs.mkdirSync(config.profileDir, { recursive: true });
   const context = await chromium.launchPersistentContext(config.profileDir, {
     channel: "chrome",
@@ -483,7 +541,7 @@ async function main() {
       return;
     }
 
-    const result = await postToServer(config, { action: "syncNaver", reservations: items });
+    const result = await postToServer(config, { action: "syncNaver", reservations: items, handledRequest });
     log(`서버 반영: 새 예약 ${result.created}, 바뀜 ${result.updated}, 취소 ${result.cancelled}, 노쇼 ${result.noShows}, 네이버 노쇼 대기 ${result.noShowQueue.length}`);
     for (const skipped of result.skipped || []) log(`건너뜀 ${skipped.naverNo}: ${skipped.reason}`);
 
@@ -509,4 +567,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseDetail, listUrl };
+module.exports = { parseDetail, listUrl, parseSeoulTime };

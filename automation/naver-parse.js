@@ -97,6 +97,8 @@ function toUploadItem(row, today, keyword = DEFAULT_PRODUCT_KEYWORD) {
     phoneTail: phoneTail(row.detailPhone || booker.phone || findPhones(row.rawText)[0]),
     headcount: row.detailHeadcount || null,
     purpose: row.detailPurpose || "",
+    clubName: row.detailClubName || "",
+    clubMember: row.detailClubMember || "",
     detailUrl: row.detailUrl || "",
   };
 }

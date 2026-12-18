@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "club-mock", "runtimeExecutable": "node", "runtimeArgs": ["dev/mock-server.js"], "port": 8790 }
+  ]
+}

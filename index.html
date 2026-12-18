@@ -253,13 +253,13 @@
   .stepper output { min-width: 64px; text-align: center; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .people { display: flex; flex-direction: column; gap: 10px; }
   .person {
-    display: grid;
-    grid-template-columns: 32px 1fr auto 110px;
+    display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     align-items: center;
   }
-  .person .no { color: var(--muted); font-size: 16px; text-align: center; font-variant-numeric: tabular-nums; }
-  .person input {
+  .person .no { width: 32px; color: var(--muted); font-size: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+  .text-input {
     width: 100%;
     height: 52px;
     border-radius: 10px;
@@ -268,7 +268,9 @@
     font: inherit;
     font-size: 18px;
   }
-  .person input:focus-visible, .chip:focus-visible, .stepper button:focus-visible, .btn:focus-visible {
+  .text-input[aria-invalid="true"] { border-color: #c62828; }
+  .field-hint { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  .text-input:focus-visible, .chip:focus-visible, .stepper button:focus-visible, .btn:focus-visible {
     outline: 3px solid rgba(47, 111, 222, 0.35);
     outline-offset: 1px;
   }
@@ -296,7 +298,8 @@
     cursor: pointer;
   }
   .consent input { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--accent); }
-  .error { color: #c62828; font-size: 15px; min-height: 22px; margin: 8px 0 0; }
+  /* 오류 문구는 아래 버튼 줄에 둔다. 입력 칸이 길어 스크롤해도 눌렀을 때 바로 보이게. */
+  .error { flex: 1; align-self: center; color: #c62828; font-size: 16px; font-weight: 600; margin: 0; text-wrap: pretty; }
   .btn {
     min-width: 120px;
     height: 56px;
@@ -311,6 +314,7 @@
   .btn:active { transform: scale(0.96); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
   .btn.primary:disabled { background: #a9bfe8; border-color: #a9bfe8; cursor: default; transform: none; }
+  .block .club { font-size: 12px; font-weight: 600; opacity: 0.85; }
 
   .toast {
     position: fixed;
@@ -338,7 +342,7 @@
       <h1 id="title">동아리실 오늘 예약</h1>
       <p class="date" id="dateLabel"></p>
     </div>
-    <p class="guide">내 예약 칸을 눌러 <strong>출석</strong>하세요 · 빈칸을 누르면 오늘 <strong>바로 예약</strong>할 수 있어요</p>
+    <p class="guide">내 예약 칸을 눌러 <strong>출석</strong>하세요 · 시작 <strong>15분</strong>이 지나도 출석하지 않으면 예약이 자동 취소돼요 · 빈칸을 누르면 오늘 <strong>바로 예약</strong>할 수 있어요</p>
     <div class="legend">
       <span><i style="background:var(--accent)"></i>출석 전</span>
       <span><i style="background:var(--ok-soft);box-shadow:inset 0 0 0 1px #bfe3d1"></i>출석 완료</span>
@@ -362,21 +366,28 @@
           <div class="field-label">끝나는 시간</div>
           <div class="chips" id="endTimes"></div>
         </div>
+        <div id="bookerField" class="hidden">
+          <label class="field-label" for="booker" style="display:block">예약자 이름 또는 동아리명</label>
+          <input class="text-input" id="booker" maxlength="30" placeholder="예) 김하늘, 스펙트럼">
+        </div>
+        <label class="field-label" for="activity" style="display:block">활동 내용</label>
+        <input class="text-input" id="activity" maxlength="100" placeholder="예) 밴드 합주, 댄스 연습">
+        <p class="field-hint" id="activityHint"></p>
         <div class="field-label">이용 인원</div>
         <div class="stepper">
           <button type="button" id="minus" aria-label="한 명 줄이기">−</button>
           <output id="count">1</output>
           <button type="button" id="plus" aria-label="한 명 늘리기">+</button>
         </div>
-        <div class="field-label">이용하는 사람 모두 입력해 주세요</div>
+        <div class="field-label">이용하는 사람 모두의 성별과 연령대를 골라 주세요</div>
         <div class="people" id="people"></div>
         <label class="consent">
           <input type="checkbox" id="consent">
-          <span>출석 확인과 이용 실적 집계를 위해 이용자의 <b>이름·성별·나이</b>를 수집해요. 수집한 정보는 출석 확인과 실적 보고에만 써요. 동의합니다.</span>
+          <span id="consentText"></span>
         </label>
-        <p class="error" id="formError" role="alert"></p>
       </div>
       <footer>
+        <p class="error" id="formError" role="alert"></p>
         <button type="button" class="btn" id="closeBtn">닫기</button>
         <button type="submit" class="btn primary" id="submitBtn">출석하기</button>
       </footer>
@@ -392,6 +403,7 @@
   var REFRESH_MS = 60 * 1000;
   var IDLE_CLOSE_MS = 2 * 60 * 1000;
   var WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+  var AGE_GROUPS = ["초등", "중등", "고등", "성인"];
 
   var state = {
     data: null,
@@ -576,7 +588,7 @@
         block.style.top = ((start - open) / slot) * rowH + 3 + "px";
         block.style.height = Math.max(((end - start) / slot) * rowH - 6, 26) + "px";
         block.appendChild(el("span", "when", r.start + " ~ " + r.end));
-        block.appendChild(el("span", "who", r.booker ? r.booker + " 님" : "예약"));
+        block.appendChild(el("span", "who", r.booker ? (r.isClub ? r.booker : r.booker + " 님") : "예약"));
         var stateText = r.status === "출석"
           ? "출석 완료 · " + r.attendeeCount + "명"
           : r.status === "노쇼" ? "노쇼" : "눌러서 출석하기";
@@ -605,7 +617,7 @@
 
   // ───── 입력 창 ─────
 
-  function blankPerson() { return { name: "", gender: "", age: "" }; }
+  function blankPerson() { return { gender: "", ageGroup: "" }; }
 
   function openCheckIn(room, reservation) {
     state.form = {
@@ -616,11 +628,12 @@
       count: Math.min(Math.max(reservation.headcount || 1, 1), room.maxHeadcount)
     };
     $("dialogTitle").textContent = room.label + " · " + reservation.start + " ~ " + reservation.end;
-    $("dialogSub").textContent = (reservation.booker ? reservation.booker + " 님 예약이에요. " : "") +
-      "오늘 이용하는 사람 모두의 정보를 입력하면 출석이 끝나요.";
+    $("dialogSub").textContent = (reservation.booker ? reservation.booker + (reservation.isClub ? " 예약이에요. " : " 님 예약이에요. ") : "") +
+      "활동 내용과 이용하는 사람 모두의 정보를 입력하면 출석이 끝나요.";
     $("endTimeField").classList.add("hidden");
+    $("bookerField").classList.add("hidden");
     $("submitBtn").textContent = "출석하기";
-    openModal();
+    openModal(reservation.activity || "");
   }
 
   function openWalkIn(room, slotStart) {
@@ -644,9 +657,10 @@
     $("dialogTitle").textContent = room.label + " · " + fromMin(slotStart) + "부터 바로 예약";
     $("dialogSub").textContent = "끝나는 시간과 이용하는 사람 정보를 입력하면 예약과 출석이 함께 끝나요.";
     $("endTimeField").classList.remove("hidden");
+    $("bookerField").classList.remove("hidden");
     $("submitBtn").textContent = "예약하고 출석하기";
     renderEndTimes();
-    openModal();
+    openModal("");
   }
 
   function renderEndTimes() {
@@ -665,9 +679,19 @@
     });
   }
 
-  function openModal() {
+  function openModal(activity) {
+    var walkIn = state.form.mode === "walkIn";
+    state.form.tried = false;
     $("consent").checked = false;
     $("formError").textContent = "";
+    $("booker").value = "";
+    $("activity").value = activity;
+    $("activityHint").textContent = activity
+      ? "네이버 예약 때 적은 이용 목적이에요. 다르면 고쳐 주세요."
+      : "어떤 활동을 하는지 직접 적어 주세요.";
+    $("consentText").textContent = "출석 확인과 이용 실적 집계를 위해 이용자의 성별·연령대" +
+      (walkIn ? "와 예약자 이름(또는 동아리명)" : "") +
+      "를 수집해요. 수집한 정보는 출석 확인과 실적 보고에만 써요. 동의합니다.";
     renderPeople();
     $("modal").classList.remove("hidden");
     resetIdle();
@@ -678,6 +702,8 @@
     state.form = null;
     clearTimeout(state.idleTimer);
     $("people").innerHTML = "";
+    $("booker").value = "";
+    $("activity").value = "";
   }
 
   // 현장 기기라 입력하다 자리를 떠나면 2분 뒤 창을 닫아 다음 사람이 정보를 보지 않게 한다.
@@ -702,82 +728,94 @@
       var row = el("div", "person");
       row.appendChild(el("span", "no", String(index + 1)));
 
-      var name = el("input");
-      name.placeholder = "이름";
-      name.maxLength = 20;
-      name.value = person.name;
-      name.setAttribute("aria-label", (index + 1) + "번째 사람 이름");
-      name.addEventListener("input", function () { person.name = name.value; validate(); });
-      row.appendChild(name);
-
-      var seg = el("div", "seg");
-      ["남", "여"].forEach(function (g) {
-        var b = el("button", "", g);
-        b.type = "button";
-        b.setAttribute("aria-pressed", String(person.gender === g));
-        b.setAttribute("aria-label", (index + 1) + "번째 사람 " + (g === "남" ? "남성" : "여성"));
-        b.addEventListener("click", function () {
-          person.gender = g;
-          Array.prototype.forEach.call(seg.children, function (child) {
-            child.setAttribute("aria-pressed", String(child === b));
-          });
-          validate();
-        });
-        seg.appendChild(b);
-      });
-      row.appendChild(seg);
-
-      var age = el("input");
-      age.placeholder = "나이";
-      age.inputMode = "numeric";
-      age.maxLength = 2;
-      age.value = person.age;
-      age.setAttribute("aria-label", (index + 1) + "번째 사람 나이");
-      age.addEventListener("input", function () {
-        age.value = age.value.replace(/\D/g, "").slice(0, 2);
-        person.age = age.value;
-        validate();
-      });
-      row.appendChild(age);
+      row.appendChild(choiceGroup(["남", "여"], person, "gender", function (g) {
+        return (index + 1) + "번째 사람 " + (g === "남" ? "남성" : "여성");
+      }));
+      row.appendChild(choiceGroup(AGE_GROUPS, person, "ageGroup", function (group) {
+        return (index + 1) + "번째 사람 " + group;
+      }));
       box.appendChild(row);
     });
     validate();
   }
 
+  // 하나만 고르는 버튼 묶음(성별, 연령대).
+  function choiceGroup(options, person, key, labelFor) {
+    var seg = el("div", "seg");
+    options.forEach(function (option) {
+      var b = el("button", "", option);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(person[key] === option));
+      b.setAttribute("aria-label", labelFor(option));
+      b.addEventListener("click", function () {
+        person[key] = option;
+        Array.prototype.forEach.call(seg.children, function (child) {
+          child.setAttribute("aria-pressed", String(child === b));
+        });
+        validate();
+      });
+      seg.appendChild(b);
+    });
+    return seg;
+  }
+
   function personProblem(person, index) {
     var label = (index + 1) + "번째 사람의 ";
-    if (!person.name.trim()) return label + "이름을 입력해 주세요.";
     if (!person.gender) return label + "성별을 골라 주세요.";
-    var age = Number(person.age);
-    if (!person.age || age < 1 || age > 99) return label + "나이를 입력해 주세요.";
+    if (!person.ageGroup) return label + "연령대를 골라 주세요.";
     return "";
   }
 
-  function validate() {
+  // 빠진 칸이 있으면 '출석하기'를 눌렀을 때 빨간 글씨로 알려 주고 보내지 않는다.
+  function formProblem() {
     var form = state.form;
-    if (!form) return false;
+    if (form.mode === "walkIn" && !form.end) return "끝나는 시간을 골라 주세요.";
+    if (form.mode === "walkIn" && !$("booker").value.trim()) return "예약자 이름 또는 동아리명을 입력해 주세요.";
+    if (!$("activity").value.trim()) return "활동 내용을 입력해 주세요.";
     var problem = "";
     form.people.some(function (person, index) {
       problem = personProblem(person, index);
       return Boolean(problem);
     });
-    if (!problem && form.mode === "walkIn" && !form.end) problem = "끝나는 시간을 골라 주세요.";
     if (!problem && !$("consent").checked) problem = "개인정보 수집·이용에 동의해 주세요.";
-    $("submitBtn").disabled = Boolean(problem) || state.busy;
-    $("submitBtn").title = problem;
+    return problem;
+  }
+
+  function validate() {
+    var form = state.form;
+    if (!form) return false;
+    var problem = formProblem();
+    $("activity").setAttribute("aria-invalid", String(form.tried && !$("activity").value.trim()));
+    $("booker").setAttribute("aria-invalid", String(form.tried && form.mode === "walkIn" && !$("booker").value.trim()));
+    if (form.tried && !state.busy) $("formError").textContent = problem;
+    $("submitBtn").disabled = state.busy;
     return !problem;
   }
 
   function submit(event) {
     event.preventDefault();
-    if (!validate() || state.busy) return;
+    if (!state.form || state.busy) return;
+    state.form.tried = true;
+    if (!validate()) {
+      if (!$("activity").value.trim()) $("activity").focus();
+      return;
+    }
     var form = state.form;
     var attendees = form.people.map(function (p) {
-      return { name: p.name.trim(), gender: p.gender, age: Number(p.age) };
+      return { gender: p.gender, ageGroup: p.ageGroup };
     });
+    var activity = $("activity").value.trim();
     var request = form.mode === "checkIn"
-      ? api("checkIn", { reservationId: form.reservation.id, attendees: attendees, consent: true })
-      : api("walkIn", { room: form.room.id, start: fromMin(form.start), end: fromMin(form.end), attendees: attendees, consent: true });
+      ? api("checkIn", { reservationId: form.reservation.id, activity: activity, attendees: attendees, consent: true })
+      : api("walkIn", {
+        room: form.room.id,
+        start: fromMin(form.start),
+        end: fromMin(form.end),
+        booker: $("booker").value.trim(),
+        activity: activity,
+        attendees: attendees,
+        consent: true
+      });
 
     state.busy = true;
     $("submitBtn").disabled = true;
@@ -793,13 +831,19 @@
         return load();
       })
       .catch(function (error) {
+        state.busy = false;
         $("formError").textContent = error.message;
+        if (/자동취소/.test(error.message)) {
+          closeModal();
+          toast(error.message);
+          load();
+        }
       })
       .then(function () {
         state.busy = false;
         if (state.form) {
           $("submitBtn").textContent = state.form.mode === "checkIn" ? "출석하기" : "예약하고 출석하기";
-          validate();
+          $("submitBtn").disabled = false;
         }
       });
   }
@@ -811,6 +855,8 @@
     if (state.form.count < state.form.room.maxHeadcount) { state.form.count += 1; renderPeople(); }
   });
   $("consent").addEventListener("change", validate);
+  $("activity").addEventListener("input", validate);
+  $("booker").addEventListener("input", validate);
   $("closeBtn").addEventListener("click", closeModal);
   $("dialog").addEventListener("submit", submit);
   ["input", "click", "keydown", "touchstart"].forEach(function (type) {

@@ -30,7 +30,7 @@ function seoulToday() {
 
 function seed() {
   const today = seoulToday();
-  const item = (no, room, start, end, booker, headcount) => ({
+  const item = (no, room, start, end, booker, headcount, extra = {}) => ({
     naverNo: no,
     status: "확정",
     productName: `[동아리실] 3층 ${room}`,
@@ -41,24 +41,29 @@ function seed() {
     phoneTail: "0000",
     headcount,
     detailUrl: `https://partner.booking.naver.com/bizes/1002115/booking-list-view/bookings/${no}`,
+    ...extra,
   });
   app.context.syncNaver_({
     reservations: [
       item("900001", "Moi 1", "10:00", "12:00", "김*늘", 4),
       item("900002", "Moi 1", "19:00", "21:00", "이*다", 6),
-      item("900003", "Moi2", "13:00", "16:00", "박*준", 3),
-      item("900004", "Joy 1", "14:00", "16:00", "최*봄", 2),
+      item("900003", "Moi2", "13:00", "16:00", "박*준", 3, { purpose: "공연 전 합주", clubName: "스펙트럼", clubMember: "해당(소속 동아리)" }),
+      item("900004", "Joy 1", "14:00", "16:00", "최*봄", 2, { purpose: "댄스 연습" }),
       item("900005", "Joy 2", "09:30", "11:00", "정*우", 2),
       item("900006", "Joy 3", "16:00", "18:30", "한*름", 5),
       item("900007", "Joy 2", "18:00", "20:00", "윤*솔", 4),
     ],
   });
+  // 지금 시각에 따라 이미 자동취소된 예약일 수 있다(시작 15분이 지나면). 그때는 출석 예시를 건너뛴다.
+  const sample = app.context.readTable_("예약", app.constants.COLUMNS.reservations).rows.find((r) => r.id === "N900005");
+  if (sample.status !== "확정") return;
   app.context.checkIn_({
     reservationId: "N900005",
     consent: true,
+    activity: "보드게임",
     attendees: [
-      { name: "정가람", gender: "남", age: 24 },
-      { name: "송나래", gender: "여", age: 27 },
+      { gender: "남", ageGroup: "성인" },
+      { gender: "여", ageGroup: "고등" },
     ],
   });
 }

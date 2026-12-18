@@ -51,3 +51,30 @@ test("연락처 끝자리", () => {
   assert.equal(phoneTail("***-****-5678"), "5678");
   assert.equal(phoneTail(""), "");
 });
+
+test("상세 화면: 이용 목적·동아리명·소속 여부를 읽는다", () => {
+  const { parseDetail } = require("../automation/naver-club-sync");
+  const parsed = parseDetail([
+    { label: "예약자", value: "김*음" },
+    { label: "상품", value: "[동아리실] 3층 Moi2(소속 동아리)" },
+    { label: "이용 인원(명)", value: "11명" },
+    { label: "야탑유스센터 동아리 소속 여부", value: "해당(소속 동아리)" },
+    { label: "동아리명(소속 동아리일 경우에만 작성)", value: "스펙트럼" },
+    { label: "이용 목적", value: "공연 전 합주" },
+  ]);
+  assert.deepEqual(
+    [parsed.detailPurpose, parsed.detailClubName, parsed.detailClubMember, parsed.detailHeadcount],
+    ["공연 전 합주", "스펙트럼", "해당(소속 동아리)", 11]
+  );
+  const item = toUploadItem(
+    { reservationNo: "1", status: "확정", rawText: "확정 김*음 1 26.12.18.금 16:30~20:30 [동아리실] 3층 Moi2", ...parsed },
+    "2026-12-18"
+  );
+  assert.deepEqual([item.clubName, item.clubMember, item.purpose], ["스펙트럼", "해당(소속 동아리)", "공연 전 합주"]);
+});
+
+test("서버 요청 시각(서울)을 읽는다", () => {
+  const { parseSeoulTime } = require("../automation/naver-club-sync");
+  assert.equal(new Date(parseSeoulTime("2026-12-18 14:05:09")).toISOString(), "2026-12-18T05:05:09.000Z");
+  assert.equal(parseSeoulTime(""), 0);
+});

@@ -4,7 +4,7 @@
 // - 현장 시간표 화면: GitHub Pages(index.html)가 웹 앱 주소로 POST한다(현장키 필요).
 //   이용자 정보가 주소(URL)에 실리지 않도록 GET·JSONP는 쓰지 않는다.
 // - 네이버 동기화 PC: 웹 앱 주소로 POST한다(동기화 키 필요).
-// - 시트 메뉴 '동아리실 관리': 초기 설정, 키 재발급, 기간별 실적 파일 만들기
+// - 시트 메뉴 '동아리실 관리': 초기 설정, 지금 네이버 동기화, 키 재발급, 기간별 실적 파일 만들기
 //
 // 비밀값(현장키, 동기화 키)은 Script Properties에만 둔다. 이 파일에 적지 않는다.
 
@@ -17,9 +17,10 @@ const CLUB_CONFIG = {
   // 현장 화면(GitHub Pages) 주소.
   kioskPageUrl: 'https://snyouthyatap-glitch.github.io/JoyRoomRes/',
   openTime: '09:00',
-  // 운영 종료 시각. 이때까지 출석 정보가 없는 예약은 노쇼가 된다.
   closeTime: '22:00',
   slotMinutes: 30,
+  // 시작하고 이만큼(분) 지나도 출석이 없으면 시트에서 '자동취소'가 되고 그 칸은 현장 예약을 받을 수 있다.
+  autoCancelMinutes: 15,
   rooms: [
     { id: 'moi1', label: 'Moi 1', pattern: 'moi\\s*1', maxHeadcount: 10 },
     { id: 'moi2', label: 'Moi 2', pattern: 'moi\\s*2', maxHeadcount: 10 },
@@ -37,7 +38,10 @@ const PROPS = {
   SYNC_KEY: 'SYNC_KEY',
   REPORT_FOLDER_ID: 'REPORT_FOLDER_ID',
   // '켜짐'일 때만 동기화 PC가 네이버에서 노쇼 처리한다. 없거나 다른 값이면 꺼짐(기본).
-  NAVER_NO_SHOW: 'NAVER_NO_SHOW'
+  NAVER_NO_SHOW: 'NAVER_NO_SHOW',
+  // 시트 메뉴 '지금 네이버 동기화'를 누른 시각. 동기화 PC가 1분마다 확인하고 동기화한 뒤 지운다.
+  SYNC_REQUESTED_AT: 'SYNC_REQUESTED_AT',
+  LAST_SYNC_AT: 'LAST_SYNC_AT'
 };
 
 const SHEETS = {
@@ -50,6 +54,8 @@ const STATUS = {
   CONFIRMED: '확정',
   ATTENDED: '출석',
   NO_SHOW: '노쇼',
+  // 시작 15분이 지나도록 출석이 없어 시트에서 취소한 예약. 네이버는 건드리지 않는다. 실적에서는 노쇼로 센다.
+  AUTO_CANCELLED: '자동취소',
   CANCELLED: '취소'
 };
 
@@ -72,6 +78,9 @@ const COLUMNS = {
     ['phoneTail', '연락처 끝자리'],
     ['naverHeadcount', '네이버 인원'],
     ['purpose', '이용 목적'],
+    ['clubName', '동아리명'],
+    ['clubMember', '동아리 소속'],
+    ['activity', '활동 내용'],
     ['status', '상태'],
     ['naverStatus', '네이버 상태'],
     ['attendeeCount', '출석 인원'],
@@ -93,6 +102,7 @@ const COLUMNS = {
     ['start', '시작'],
     ['end', '종료'],
     ['source', '출처'],
+    // 이름·나이는 예전 출석 기록에만 있다. 지금은 성별과 연령대만 받는다.
     ['name', '이름'],
     ['gender', '성별'],
     ['age', '나이'],
@@ -109,7 +119,7 @@ const COLUMNS = {
   ]
 };
 
-const AGE_GROUPS = ['19세 이하', '20~29세', '30~39세', '40세 이상'];
+const AGE_GROUPS = ['초등', '중등', '고등', '성인'];
 const GENDERS = ['남', '여'];
 
 // ───────────────────────── 메뉴·초기 설정 ─────────────────────────
@@ -119,10 +129,11 @@ function onOpen() {
     .createMenu('동아리실 관리')
     .addItem('초기 설정 (처음 한 번)', 'setupClubRoom')
     .addItem('현장 화면 주소 보기', 'showKioskUrl')
+    .addItem('지금 네이버 동기화', 'requestSyncNow')
     .addSeparator()
     .addItem('기간별 실적 파일 만들기', 'createPeriodReportFromMenu')
     .addItem('지난달 실적 파일 만들기', 'createLastMonthReport')
-    .addItem('끝난 예약 노쇼 지금 정리', 'closePastDaysNow')
+    .addItem('출석 없는 예약 자동취소 지금 정리', 'closePastDaysNow')
     .addItem('네이버 노쇼 자동 처리 켜기/끄기', 'toggleNaverNoShow')
     .addSeparator()
     .addItem('현장 화면 주소 새로 발급', 'rotateKioskToken')
@@ -139,7 +150,7 @@ function setupClubRoom() {
   SpreadsheetApp.getUi().alert(
     '동아리실 초기 설정을 마쳤어요',
     '1) 시트(예약·출석자·실적 파일)를 만들었어요.\n' +
-      '2) 운영이 끝나면(' + CLUB_CONFIG.closeTime + ') 출석하지 않은 예약을 노쇼로 바꾸고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
+      '2) 시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 예약은 자동취소하고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
       '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
       props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
       '현장 화면 주소는 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
@@ -172,6 +183,20 @@ function rotateKioskToken() {
   showKioskUrl();
 }
 
+// 시트 메뉴: 동기화 PC가 1분 안에 네이버를 읽도록 요청한다(동기화는 네이버에 로그인한 PC에서만 할 수 있다).
+function requestSyncNow() {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(PROPS.SYNC_REQUESTED_AT, nowText_());
+  const last = props.getProperty(PROPS.LAST_SYNC_AT);
+  SpreadsheetApp.getUi().alert(
+    '네이버 동기화를 요청했어요',
+    '동기화 PC가 1분 안에 요청을 받아 네이버 예약을 시트에 반영해요(1~2분 걸려요).\n' +
+      '동기화 PC가 꺼져 있으면 켜진 뒤에 반영돼요.\n\n' +
+      '마지막 동기화: ' + (last || '기록 없음'),
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+}
+
 function isNaverNoShowOn_() {
   return PropertiesService.getScriptProperties().getProperty(PROPS.NAVER_NO_SHOW) === '켜짐';
 }
@@ -183,8 +208,8 @@ function toggleNaverNoShow() {
     '네이버 노쇼 자동 처리',
     '지금: ' + (on ? '켜짐' : '꺼짐') + '\n\n' +
       (on
-        ? '끄면 시트에서만 노쇼로 바뀌고 네이버는 그대로 둬요. 끌까요?'
-        : '켜면 출석 없이 끝난 네이버 예약을 동기화 PC가 네이버에서도 노쇼 처리해요(예약자에게 노쇼 알림이 가요). 동기화 PC가 그날 밤에 켜져 있어야 해요. 켤까요?'),
+        ? '끄면 시트에서만 자동취소되고 네이버는 그대로 둬요. 끌까요?'
+        : '켜면 출석 없이 자동취소된 네이버 예약을 동기화 PC가 네이버에서도 노쇼 처리해요(예약자에게 노쇼 알림이 가요). 동기화 PC가 그날 밤에 켜져 있어야 해요. 켤까요?'),
     ui.ButtonSet.YES_NO
   );
   if (answer !== ui.Button.YES) return;
@@ -220,7 +245,7 @@ function closePastDaysTrigger() {
 
 function closePastDaysNow() {
   const result = withLock_(function() { return closePastDays_(); });
-  SpreadsheetApp.getUi().alert('운영이 끝난 예약 중 출석하지 않은 ' + result.noShows + '건을 노쇼로 바꿨어요.');
+  SpreadsheetApp.getUi().alert('시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 ' + result.noShows + '건을 자동취소했어요.');
 }
 
 // ───────────────────────── 현장 시간표 화면 ─────────────────────────
@@ -250,7 +275,7 @@ function kioskToday_() {
   const today = today_();
   let table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   const nowMin = nowMinutes_();
-  if (table.rows.some(function(row) { return isNoShowDue_(row, today, nowMin); })) {
+  if (table.rows.some(function(row) { return isAutoCancelDue_(row, today, nowMin); })) {
     withLock_(function() { return closePastDays_(); });
     table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   }
@@ -260,7 +285,7 @@ function kioskToday_() {
     nowMinutes: nowMinutes_(),
     config: publicConfig_(),
     reservations: table.rows
-      .filter(function(row) { return row.date === today && row.status !== STATUS.CANCELLED; })
+      .filter(function(row) { return row.date === today && isActive_(row); })
       .map(publicReservation_)
   };
 }
@@ -277,8 +302,10 @@ function publicConfig_() {
   };
 }
 
-// 현장 화면에는 가린 이름과 시간·상태만 보낸다(연락처·출석자 명단은 보내지 않는다).
+// 현장 화면에는 가린 이름(동아리명이 있으면 동아리명)과 시간·상태·활동 내용만 보낸다.
+// 연락처·출석자 명단은 보내지 않는다.
 function publicReservation_(row) {
+  const club = cleanClubName_(row.clubName);
   return {
     id: row.id,
     room: row.room,
@@ -286,10 +313,32 @@ function publicReservation_(row) {
     end: row.end,
     status: row.status,
     source: row.source,
-    booker: maskName_(row.booker),
+    booker: club || maskName_(row.booker),
+    isClub: Boolean(club),
+    activity: str_(row.activity) || str_(row.purpose),
     headcount: Number(row.naverHeadcount) || 0,
     attendeeCount: Number(row.attendeeCount) || 0
   };
+}
+
+// 네이버 '동아리명' 칸에 동아리가 아닌 답(없음, -, 해당 없음 등)을 쓴 경우는 버린다.
+function cleanClubName_(value) {
+  const name = str_(value).replace(/\s+/g, ' ').slice(0, 30);
+  const bare = name.replace(/[\s.\-_()·]/g, '');
+  if (!bare) return '';
+  if (/^(x|o|없음|없습니다|해당없음|해당사항없음|비해당|비소속|무|미해당|none|na|null)$/i.test(bare)) return '';
+  return name;
+}
+
+function isActive_(row) {
+  return row.status !== STATUS.CANCELLED && row.status !== STATUS.AUTO_CANCELLED;
+}
+
+function normalizeActivity_(value) {
+  const activity = str_(value).replace(/\s+/g, ' ');
+  if (!activity) throw new Error('활동 내용을 입력해 주세요.');
+  if (activity.length > 100) throw new Error('활동 내용은 100자 안으로 적어 주세요.');
+  return activity;
 }
 
 function checkIn_(payload) {
@@ -299,7 +348,12 @@ function checkIn_(payload) {
   if (!row) throw new Error('예약을 찾지 못했어요. 화면을 새로고침해 주세요.');
   if (row.date !== today) throw new Error('오늘 예약만 출석할 수 있어요.');
   if (row.status === STATUS.ATTENDED) throw new Error('이미 출석이 끝난 예약이에요.');
+  if (isAutoCancelDue_(row, today, nowMinutes_())) {
+    closePastDays_();
+    throw new Error('시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나 자동취소된 예약이에요. 빈 시간에 바로 예약해 주세요.');
+  }
   if (row.status !== STATUS.CONFIRMED) throw new Error(row.status + ' 처리된 예약이라 출석할 수 없어요.');
+  const activity = normalizeActivity_(payload.activity);
   if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
   const room = roomById_(row.room);
   const attendees = normalizeAttendees_(payload.attendees, room ? room.maxHeadcount : 20);
@@ -308,6 +362,7 @@ function checkIn_(payload) {
   appendAttendees_(row, attendees, now);
   writeRowChanges_(table, row, {
     status: STATUS.ATTENDED,
+    activity: activity,
     attendeeCount: attendees.length,
     checkedInAt: now,
     updatedAt: now
@@ -329,12 +384,17 @@ function walkIn_(payload) {
     throw new Error('운영 시간(' + CLUB_CONFIG.openTime + '~' + CLUB_CONFIG.closeTime + ') 안에서 골라 주세요.');
   }
   if (startMin + slot <= nowMinutes_()) throw new Error('이미 지난 시간은 예약할 수 없어요.');
+  const booker = str_(payload.booker).replace(/\s+/g, ' ');
+  if (!booker || booker.length > 30) throw new Error('예약자 이름이나 동아리명을 입력해 주세요.');
+  const activity = normalizeActivity_(payload.activity);
   if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
   const attendees = normalizeAttendees_(payload.attendees, room.maxHeadcount);
 
+  // 시작 15분이 지난 예약은 먼저 자동취소해서 그 칸을 비운다.
+  closePastDays_();
   const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   const clash = table.rows.filter(function(row) {
-    return row.room === room.id && row.date === today && row.status !== STATUS.CANCELLED &&
+    return row.room === room.id && row.date === today && isActive_(row) &&
       toMinutes_(row.start) < endMin && startMin < toMinutes_(row.end);
   })[0];
   if (clash) throw new Error(clash.start + '~' + clash.end + '에 이미 예약이 있어요. 다른 시간을 골라 주세요.');
@@ -348,10 +408,13 @@ function walkIn_(payload) {
     date: today,
     start: start,
     end: end,
-    booker: attendees[0].name,
+    booker: booker,
     phoneTail: '',
     naverHeadcount: '',
     purpose: '',
+    clubName: '',
+    clubMember: '',
+    activity: activity,
     status: STATUS.ATTENDED,
     naverStatus: '',
     attendeeCount: attendees.length,
@@ -371,19 +434,18 @@ function walkIn_(payload) {
   return { ok: true, reservationId: row.id, attendeeCount: attendees.length };
 }
 
+// 출석자는 성별과 연령대(초등·중등·고등·성인)만 받는다.
 function normalizeAttendees_(value, maxCount) {
   const list = Array.isArray(value) ? value : [];
   if (list.length < 1) throw new Error('이용 인원을 1명 이상 입력해 주세요.');
   if (list.length > maxCount) throw new Error('이 방은 최대 ' + maxCount + '명까지 이용할 수 있어요.');
   return list.map(function(item, index) {
     const label = (index + 1) + '번째 사람의 ';
-    const name = str_(item && item.name).replace(/\s+/g, ' ');
     const gender = str_(item && item.gender);
-    const age = Number(str_(item && item.age));
-    if (!name || name.length > 20) throw new Error(label + '이름을 확인해 주세요.');
+    const ageGroup = str_(item && item.ageGroup);
     if (GENDERS.indexOf(gender) === -1) throw new Error(label + '성별을 골라 주세요.');
-    if (!Number.isInteger(age) || age < 1 || age > 99) throw new Error(label + '나이를 숫자로 입력해 주세요.');
-    return { name: name, gender: gender, age: age, ageGroup: ageGroup_(age) };
+    if (AGE_GROUPS.indexOf(ageGroup) === -1) throw new Error(label + '연령대를 골라 주세요.');
+    return { name: '', gender: gender, age: '', ageGroup: ageGroup };
   });
 }
 
@@ -405,23 +467,29 @@ function appendAttendees_(reservation, attendees, now) {
   }));
 }
 
-function ageGroup_(age) {
-  if (age <= 19) return AGE_GROUPS[0];
-  if (age <= 29) return AGE_GROUPS[1];
-  if (age <= 39) return AGE_GROUPS[2];
+// 예전 출석 기록(나이 숫자)을 실적에서 새 연령대로 센다. 한국 학제 기준 만 나이로 어림한다.
+function ageGroupFromAge_(age) {
+  if (!Number.isFinite(age) || age < 1) return '';
+  if (age <= 12) return AGE_GROUPS[0];
+  if (age <= 15) return AGE_GROUPS[1];
+  if (age <= 18) return AGE_GROUPS[2];
   return AGE_GROUPS[3];
 }
 
-// ───────────────────────── 노쇼 정리 ─────────────────────────
+function attendeeAgeGroup_(person) {
+  if (AGE_GROUPS.indexOf(person.ageGroup) !== -1) return person.ageGroup;
+  return ageGroupFromAge_(Number(person.age));
+}
 
-// 출석 정보 없이 운영 시간(closeTime)이 끝난 확정 예약은 노쇼다. 지난 날짜도 마찬가지다.
-// 네이버는 다음 날 아침 예약을 저절로 '완료'로 바꾸고 그 뒤에는 노쇼 처리를 받지 않으므로,
-// 당일 운영 종료 직후에 판단해야 동기화 PC가 그날 안에 네이버에도 노쇼 처리할 수 있다.
-// 네이버의 '완료'는 저절로 바뀐 것이라 출석으로 치지 않는다. 출석은 현장 화면 입력으로만 판단한다.
-function isNoShowDue_(row, today, nowMin) {
+// ───────────────────────── 자동취소(노쇼) 정리 ─────────────────────────
+
+// 시작하고 autoCancelMinutes(15분)가 지나도 출석 정보가 없는 확정 예약은 시트에서 '자동취소'가 된다.
+// 지난 날짜도 마찬가지다. 네이버는 건드리지 않는다(네이버 노쇼 자동 처리를 켠 경우만 네이버 노쇼 대기에 올린다).
+// 네이버의 '완료'는 다음 날 아침 저절로 바뀐 것이라 출석으로 치지 않는다. 출석은 현장 화면 입력으로만 판단한다.
+function isAutoCancelDue_(row, today, nowMin) {
   if (row.status !== STATUS.CONFIRMED || !row.date) return false;
   if (row.date < today) return true;
-  return row.date === today && nowMin >= toMinutes_(CLUB_CONFIG.closeTime);
+  return row.date === today && nowMin >= toMinutes_(row.start) + CLUB_CONFIG.autoCancelMinutes;
 }
 
 function closePastDays_() {
@@ -432,11 +500,11 @@ function closePastDays_() {
   const naverNoShowOn = isNaverNoShowOn_();
   let noShows = 0;
   table.rows.forEach(function(row) {
-    if (!isNoShowDue_(row, today, nowMin)) return;
+    if (!isAutoCancelDue_(row, today, nowMin)) return;
     const isNaver = row.source === SOURCE.NAVER;
     const alreadyNoShowOnNaver = row.naverStatus === STATUS.NO_SHOW;
     writeRowChanges_(table, row, {
-      status: STATUS.NO_SHOW,
+      status: STATUS.AUTO_CANCELLED,
       noShowAt: now,
       // 꺼져 있을 때 노쇼가 된 예약은 '안 함'으로 둬서, 나중에 켜도 지난 예약이 한꺼번에 처리되지 않게 한다.
       naverNoShow: isNaver ? (alreadyNoShowOnNaver ? '완료' : (naverNoShowOn ? '대기' : '안 함')) : '',
@@ -451,7 +519,7 @@ function closePastDays_() {
 // ───────────────────────── POST 요청 (현장 화면·동기화 PC) ─────────────────────────
 
 // 현장 화면: { kioskToken, action: today|checkIn|walkIn, payload }
-// 동기화 PC: { key, action: syncNaver|naverNoShowResult, ... }
+// 동기화 PC: { key, action: syncStatus|syncNaver|naverNoShowResult, ... }
 function doPost(e) {
   let result;
   try {
@@ -462,7 +530,9 @@ function doPost(e) {
     }
     const stored = getRequiredProperty_(PROPS.SYNC_KEY);
     if (str_(body.key) !== stored) throw new Error('동기화 키가 맞지 않아요.');
-    if (body.action === 'syncNaver') {
+    if (body.action === 'syncStatus') {
+      result = syncStatus_();
+    } else if (body.action === 'syncNaver') {
       result = withLock_(function() { return syncNaver_(body); });
     } else if (body.action === 'naverNoShowResult') {
       result = withLock_(function() { return applyNaverNoShowResults_(body); });
@@ -479,7 +549,21 @@ function json_(payload) {
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// body.reservations: [{ naverNo, status, productName, date, start, end, booker, phoneTail, headcount, purpose, detailUrl }]
+// 동기화 PC가 1분마다 묻는다: 시트 메뉴에서 '지금 네이버 동기화'를 눌렀는지.
+function syncStatus_() {
+  return { ok: true, requestedAt: str_(PropertiesService.getScriptProperties().getProperty(PROPS.SYNC_REQUESTED_AT)) };
+}
+
+// 동기화를 마치면 기록을 남기고, 이번 동기화가 받은 요청이면 지운다(동기화 중에 새로 누른 요청은 남긴다).
+function markSynced_(handledRequest) {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(PROPS.LAST_SYNC_AT, nowText_());
+  const requested = str_(props.getProperty(PROPS.SYNC_REQUESTED_AT));
+  if (requested && requested === str_(handledRequest)) props.deleteProperty(PROPS.SYNC_REQUESTED_AT);
+}
+
+// body.reservations: [{ naverNo, status, productName, date, start, end, booker, phoneTail, headcount, purpose, clubName, clubMember, detailUrl }]
+// body.handledRequest: 이번 동기화가 처리한 '지금 동기화' 요청 시각(syncStatus에서 받은 값)
 // - 오늘 이후 예약: 확정·완료면 시트에 없을 때 새로 넣고, 있으면 바뀐 내용을 맞춘다.
 // - 지난 예약: 새로 넣지 않는다(처음 설치할 때 지난 예약이 한꺼번에 노쇼되지 않게). 상태만 맞춘다.
 // - 네이버에서 취소되면 출석 전 예약은 '취소'로 바꾼다.
@@ -514,6 +598,8 @@ function syncNaver_(body) {
       phoneTail: str_(item.phoneTail).replace(/\D/g, '').slice(-4),
       naverHeadcount: Number(item.headcount) > 0 ? Number(item.headcount) : '',
       purpose: str_(item.purpose).slice(0, 200),
+      clubName: str_(item.clubName).slice(0, 60),
+      clubMember: str_(item.clubMember).slice(0, 30),
       detailUrl: str_(item.detailUrl),
       naverStatus: naverStatus,
       lastSyncedAt: now
@@ -528,6 +614,7 @@ function syncNaver_(body) {
         source: SOURCE.NAVER,
         naverNo: naverNo,
         status: STATUS.CONFIRMED,
+        activity: '',
         attendeeCount: '',
         checkedInAt: '',
         noShowAt: '',
@@ -551,12 +638,13 @@ function syncNaver_(body) {
         changes.status = STATUS.CANCELLED;
         summary.cancelled += 1;
       } else if (date >= today) {
-        ['room', 'date', 'start', 'end', 'booker', 'phoneTail', 'naverHeadcount', 'purpose', 'detailUrl'].forEach(function(key) {
+        ['room', 'date', 'start', 'end', 'booker', 'phoneTail', 'naverHeadcount', 'purpose', 'clubName', 'clubMember', 'detailUrl'].forEach(function(key) {
           if (String(existing[key]) !== String(fields[key]) && fields[key] !== '') changes[key] = fields[key];
         });
       }
     }
-    if (existing.status === STATUS.NO_SHOW && existing.naverNoShow === '대기' && naverStatus === STATUS.NO_SHOW) {
+    const missed = existing.status === STATUS.NO_SHOW || existing.status === STATUS.AUTO_CANCELLED;
+    if (missed && existing.naverNoShow === '대기' && naverStatus === STATUS.NO_SHOW) {
       changes.naverNoShow = '완료';
       changes.naverNoShowAt = now;
     }
@@ -570,6 +658,7 @@ function syncNaver_(body) {
 
   if (newRows.length) appendRows_(SHEETS.RESERVATIONS, COLUMNS.reservations, newRows);
   const closed = closePastDays_();
+  markSynced_(body.handledRequest);
   return {
     ok: true,
     created: summary.created,
@@ -770,8 +859,9 @@ function emptyBuckets_() {
 }
 
 function addToBuckets_(buckets, person) {
-  const index = AGE_GROUPS.indexOf(person.ageGroup || ageGroup_(Number(person.age))) * GENDERS.length + GENDERS.indexOf(person.gender);
-  if (index >= 0) buckets[index] += 1;
+  const group = AGE_GROUPS.indexOf(attendeeAgeGroup_(person));
+  const gender = GENDERS.indexOf(person.gender);
+  if (group >= 0 && gender >= 0) buckets[group * GENDERS.length + gender] += 1;
 }
 
 // 시트에 쓸 2차원 배열(머리글 포함)을 만든다. 계산만 하고 시트는 건드리지 않는다.
@@ -781,11 +871,13 @@ function buildReportData_(reservations, attendees, start, end) {
   const people = attendees.filter(inRange);
   const buckets = bucketHeaders_();
 
+  // '노쇼'에는 시작 15분 뒤 자동취소된 예약도 센다. '취소'는 네이버에서 직접 취소한 예약이다.
+  const isMissed = function(r) { return r.status === STATUS.NO_SHOW || r.status === STATUS.AUTO_CANCELLED; };
   const summaryHeader = ['방', '네이버 예약', '현장 예약', '출석', '노쇼', '취소', '진행 중', '출석률', '이용 인원'].concat(buckets);
   const summaryRow = function(label, roomRes, roomPeople) {
     const count = function(test) { return roomRes.filter(test).length; };
     const attended = count(function(r) { return r.status === STATUS.ATTENDED; });
-    const noShow = count(function(r) { return r.status === STATUS.NO_SHOW; });
+    const noShow = count(isMissed);
     const counts = emptyBuckets_();
     roomPeople.forEach(function(person) { addToBuckets_(counts, person); });
     return [
@@ -819,7 +911,7 @@ function buildReportData_(reservations, attendees, start, end) {
     daily.push([
       date,
       dayRes.filter(function(r) { return r.status === STATUS.ATTENDED; }).length,
-      dayRes.filter(function(r) { return r.status === STATUS.NO_SHOW; }).length,
+      dayRes.filter(isMissed).length,
       dayPeople.length
     ].concat(counts));
   });
@@ -827,14 +919,17 @@ function buildReportData_(reservations, attendees, start, end) {
   const sortByTime = function(a, b) {
     return (a.date + a.start + a.room).localeCompare(b.date + b.start + b.room);
   };
-  const reservationTable = [['날짜', '시작', '종료', '방', '출처', '예약자', '상태', '출석 인원', '네이버 예약번호', '네이버 노쇼']];
+  const reservationTable = [['날짜', '시작', '종료', '방', '출처', '예약자', '동아리명', '활동 내용', '상태', '출석 인원', '네이버 예약번호', '네이버 노쇼']];
   resRows.slice().sort(sortByTime).forEach(function(r) {
-    reservationTable.push([r.date, r.start, r.end, roomLabel_(r.room), r.source, r.booker, r.status, r.attendeeCount || 0, r.naverNo, r.naverNoShow]);
+    reservationTable.push([
+      r.date, r.start, r.end, roomLabel_(r.room), r.source, r.booker, cleanClubName_(r.clubName),
+      r.activity || r.purpose, r.status, r.attendeeCount || 0, r.naverNo, r.naverNoShow
+    ]);
   });
 
-  const attendeeTable = [['날짜', '시작', '종료', '방', '출처', '이름', '성별', '나이', '연령대', '출석 시각']];
+  const attendeeTable = [['날짜', '시작', '종료', '방', '출처', '성별', '연령대', '출석 시각']];
   people.slice().sort(sortByTime).forEach(function(p) {
-    attendeeTable.push([p.date, p.start, p.end, roomLabel_(p.room), p.source, p.name, p.gender, p.age, p.ageGroup, p.checkedInAt]);
+    attendeeTable.push([p.date, p.start, p.end, roomLabel_(p.room), p.source, p.gender, attendeeAgeGroup_(p), p.checkedInAt]);
   });
 
   return { summary: summary, daily: daily, reservations: reservationTable, attendees: attendeeTable };
@@ -860,8 +955,26 @@ function getSheet_(name, columns) {
     sheet.getRange(1, 1, 1, columns.length).setValues([columns.map(function(column) { return column[1]; })]);
     sheet.setFrozenRows(1);
     sheet.getRange(1, 1, 1, columns.length).setFontWeight('bold').setBackground('#e8f0fe');
+    return sheet;
   }
+  addMissingColumns_(sheet, columns);
   return sheet;
+}
+
+// 새로 생긴 열(동아리명·활동 내용 등)이 이미 쓰던 시트에 없으면 맨 오른쪽에 머리글을 붙인다.
+function addMissingColumns_(sheet, columns) {
+  const width = Math.max(sheet.getLastColumn(), 1);
+  const header = sheet.getRange(1, 1, 1, width).getValues()[0].map(function(value) { return str_(value); });
+  const missing = columns.map(function(column) { return column[1]; }).filter(function(name) {
+    return header.indexOf(name) === -1;
+  });
+  if (!missing.length) return;
+  if (width + missing.length > sheet.getMaxColumns()) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), width + missing.length - sheet.getMaxColumns());
+  }
+  const range = sheet.getRange(1, width + 1, 1, missing.length);
+  range.setValues([missing]).setFontWeight('bold').setBackground('#e8f0fe');
+  sheet.getRange(1, width + 1, sheet.getMaxRows(), missing.length).setNumberFormat('@');
 }
 
 // 머리글 이름으로 열을 찾는다(직원이 열 순서를 바꿔도 읽을 수 있게).
