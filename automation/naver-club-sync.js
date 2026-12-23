@@ -27,6 +27,10 @@ const LOG_FILE = path.join(OUTPUT_DIR, "naver-club-sync.log");
 const LAST_SYNC_FILE = path.join(OUTPUT_DIR, "naver-club-last-sync.json");
 // --if-due일 때 시트 요청이 없어도 이만큼 지나면 동기화한다(스케줄러가 1분마다 깨우므로 조금 일찍 잡는다).
 const DUE_INTERVAL_MS = 9.5 * 60 * 1000;
+// 스케줄러는 1분마다 깨우지만, 운영 시간에는 깨어 있는 동안 10초마다 요청을 확인해 새로고침에 바로 답한다.
+const POLL_EVERY_MS = 10 * 1000;
+const POLL_FOR_MS = 50 * 1000;
+const POLL_HOURS = { from: 8, to: 22 };
 // 상세 화면에서 읽는 항목이 바뀌면 올린다. 저장해 둔 상세 결과를 다시 읽게 된다.
 const DETAIL_CACHE_VERSION = 2;
 const DEFAULT_BASE_URL = "https://partner.booking.naver.com/bizes/1002115/booking-list-view";
@@ -481,16 +485,33 @@ function parseSeoulTime(text) {
 async function checkDue(config) {
   const lastAttempt = readLastAttempt();
   let requestedAt = "";
+  let failed = false;
   try {
     requestedAt = (await postToServer(config, { action: "syncStatus" })).requestedAt || "";
   } catch (error) {
+    failed = true;
     if (!/지원하지 않는 요청/.test(error.message)) log(`동기화 요청 확인 실패: ${error.message}`);
   }
   if (requestedAt && parseSeoulTime(requestedAt) > lastAttempt) {
-    return { due: true, requestedAt, reason: `시트에서 요청(${requestedAt})` };
+    return { due: true, requestedAt, reason: `시트·현장 화면에서 요청(${requestedAt})` };
   }
   if (Date.now() - lastAttempt >= DUE_INTERVAL_MS) return { due: true, requestedAt, reason: "" };
-  return { due: false };
+  return { due: false, failed };
+}
+
+function isPollingHour(now = Date.now()) {
+  const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", hour12: false }).format(new Date(now)));
+  return hour >= POLL_HOURS.from && hour < POLL_HOURS.to;
+}
+
+// 동기화할 차례가 될 때까지 잠깐씩 다시 확인한다. 다음 1분 실행과 겹치지 않게 50초 안에 끝낸다.
+async function waitForDue(check, { now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+  const deadline = now() + POLL_FOR_MS;
+  for (;;) {
+    const result = await check();
+    if (result.due || result.failed || !isPollingHour(now()) || now() + POLL_EVERY_MS > deadline) return result;
+    await sleep(POLL_EVERY_MS);
+  }
 }
 
 async function main() {
@@ -499,7 +520,7 @@ async function main() {
 
   let handledRequest = "";
   if (config.ifDue && !config.setupLogin && !config.fromFile) {
-    const due = await checkDue(config);
+    const due = await waitForDue(() => checkDue(config));
     if (!due.due) return;
     handledRequest = due.requestedAt;
     if (due.reason) log(`지금 동기화: ${due.reason}`);
@@ -567,4 +588,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseDetail, listUrl, parseSeoulTime };
+module.exports = { parseDetail, listUrl, parseSeoulTime, waitForDue };

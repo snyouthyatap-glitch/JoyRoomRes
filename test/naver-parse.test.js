@@ -78,3 +78,21 @@ test("서버 요청 시각(서울)을 읽는다", () => {
   assert.equal(new Date(parseSeoulTime("2026-12-18 14:05:09")).toISOString(), "2026-12-18T05:05:09.000Z");
   assert.equal(parseSeoulTime(""), 0);
 });
+
+test("요청 확인: 운영 시간에는 10초마다 다시 보고, 밤이거나 실패하면 한 번만 본다", async () => {
+  const { waitForDue } = require("../automation/naver-club-sync");
+  const run = async (startAt, results) => {
+    let time = Date.parse(startAt);
+    let calls = 0;
+    const result = await waitForDue(async () => results[Math.min(calls++, results.length - 1)], {
+      now: () => time,
+      sleep: async (ms) => { time += ms; },
+    });
+    return [result.due, calls];
+  };
+  const day = "2026-12-18T14:00:00+09:00";
+  assert.deepEqual(await run(day, [{ due: false }, { due: false }, { due: true }]), [true, 3]);
+  assert.deepEqual(await run(day, [{ due: false }]), [false, 6]);
+  assert.deepEqual(await run(day, [{ due: false, failed: true }]), [false, 1]);
+  assert.deepEqual(await run("2026-12-18T23:30:00+09:00", [{ due: false }]), [false, 1]);
+});

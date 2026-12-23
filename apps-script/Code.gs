@@ -93,7 +93,9 @@ const COLUMNS = {
     ['detailUrl', '네이버 상세 주소'],
     ['createdAt', '만든 시각'],
     ['updatedAt', '바뀐 시각'],
-    ['lastSyncedAt', '마지막 동기화']
+    ['lastSyncedAt', '마지막 동기화'],
+    // 지난 동기화 때 네이버에 있던 값(JSON). 직원이 시트에서 고친 칸을 네이버 값으로 되돌리지 않으려고 쓴다.
+    ['naverSnapshot', '네이버 원본(고치지 마세요)']
   ],
   attendees: [
     ['reservationId', '예약 ID'],
@@ -130,6 +132,10 @@ function onOpen() {
     .addItem('초기 설정 (처음 한 번)', 'setupClubRoom')
     .addItem('현장 화면 주소 보기', 'showKioskUrl')
     .addItem('지금 네이버 동기화', 'requestSyncNow')
+    .addSeparator()
+    .addItem('선택한 예약 되살리기 (노쇼·취소 → 확정)', 'restoreSelected')
+    .addItem('선택한 예약 취소하기', 'cancelSelected')
+    .addItem('선택한 예약 출석으로 바꾸기', 'attendSelected')
     .addSeparator()
     .addItem('기간별 실적 파일 만들기', 'createPeriodReportFromMenu')
     .addItem('지난달 실적 파일 만들기', 'createLastMonthReport')
@@ -181,6 +187,92 @@ function rotateKioskToken() {
   if (answer !== ui.Button.YES) return;
   PropertiesService.getScriptProperties().setProperty(PROPS.KIOSK_TOKEN, newSecret_());
   showKioskUrl();
+}
+
+// ───── 직원이 예약 상태 바꾸기(예약 시트에서 줄을 고르고 메뉴를 누른다) ─────
+
+function restoreSelected() { changeSelected_('restore', '되살리기'); }
+function cancelSelected() { changeSelected_('cancel', '취소하기'); }
+function attendSelected() { changeSelected_('attend', '출석으로 바꾸기'); }
+
+function changeSelected_(action, label) {
+  const ui = SpreadsheetApp.getUi();
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const range = sheet.getActiveRange();
+  if (sheet.getName() !== SHEETS.RESERVATIONS || !range) {
+    ui.alert('「' + SHEETS.RESERVATIONS + '」 시트에서 바꿀 예약 줄의 칸을 먼저 눌러 주세요.');
+    return;
+  }
+  const first = range.getRow();
+  const last = first + range.getNumRows() - 1;
+  const picked = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows.filter(function(row) {
+    return row._row >= first && row._row <= last && row.id;
+  });
+  if (!picked.length) {
+    ui.alert('예약이 있는 줄을 골라 주세요.');
+    return;
+  }
+  if (picked.length > 20) {
+    ui.alert('한 번에 20건까지만 바꿀 수 있어요. 지금 ' + picked.length + '건을 골랐어요.');
+    return;
+  }
+  const answer = ui.alert(
+    '선택한 예약 ' + label,
+    picked.map(describeReservation_).join('\n') + '\n\n' + picked.length + '건을 바꿀까요? 네이버 예약은 바뀌지 않아요.',
+    ui.ButtonSet.YES_NO
+  );
+  if (answer !== ui.Button.YES) return;
+  // 확인 창이 떠 있는 동안 줄이 밀릴 수 있어서 줄 번호가 아니라 예약 ID로 바꾼다.
+  const ids = picked.map(function(row) { return row.id; });
+  const result = withLock_(function() { return changeStatus_(ids, action); });
+  ui.alert(result.changed + '건을 바꿨어요.' + (result.problems.length ? '\n\n바꾸지 못한 예약:\n' + result.problems.join('\n') : ''));
+}
+
+function describeReservation_(row) {
+  return row.date + ' ' + row.start + '~' + row.end + ' ' + roomLabel_(row.room) + ' ' +
+    (cleanClubName_(row.clubName) || row.booker) + ' (' + row.status + ')';
+}
+
+function changeStatus_(ids, action) {
+  const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
+  const today = today_();
+  const now = nowText_();
+  const problems = [];
+  let changed = 0;
+  table.rows.forEach(function(row) {
+    if (ids.indexOf(row.id) === -1) return;
+    const fail = function(reason) { problems.push(describeReservation_(row) + ': ' + reason); };
+    const changes = { updatedAt: now };
+    if (row.naverNoShow === '대기' && action !== 'cancel') changes.naverNoShow = '안 함';
+
+    if (action === 'cancel') {
+      if (row.status === STATUS.CANCELLED) return fail('이미 취소된 예약이에요.');
+      changes.status = STATUS.CANCELLED;
+    } else {
+      if (row.status === STATUS.ATTENDED) return fail('이미 출석한 예약이에요.');
+      if (action === 'restore' && row.status === STATUS.CONFIRMED) return fail('이미 확정된 예약이에요.');
+      // 취소됐던 칸에 그사이 다른 예약이 들어왔으면 되살리지 않는다.
+      const clash = table.rows.filter(function(other) {
+        return other !== row && other.room === row.room && other.date === row.date && isActive_(other) &&
+          other.status !== STATUS.NO_SHOW &&
+          toMinutes_(other.start) < toMinutes_(row.end) && toMinutes_(row.start) < toMinutes_(other.end);
+      })[0];
+      if (clash) return fail('같은 시간에 다른 예약(' + clash.start + '~' + clash.end + ')이 있어요.');
+      if (action === 'attend' || row.checkedInAt) {
+        changes.status = STATUS.ATTENDED;
+        if (!row.checkedInAt) changes.checkedInAt = now;
+      } else if (row.date < today) {
+        return fail('지난 예약은 「출석으로 바꾸기」를 써 주세요.');
+      } else {
+        changes.status = STATUS.CONFIRMED;
+        // 이 칸이 채워져 있으면 그날은 다시 자동취소하지 않는다(isAutoCancelDue_).
+        if (!row.noShowAt) changes.noShowAt = now;
+      }
+    }
+    writeRowChanges_(table, row, changes);
+    changed += 1;
+  });
+  return { changed: changed, problems: problems };
 }
 
 // 시트 메뉴: 동기화 PC가 1분 안에 네이버를 읽도록 요청한다(동기화는 네이버에 로그인한 PC에서만 할 수 있다).
@@ -254,7 +346,7 @@ function doGet() {
   return ContentService.createTextOutput('동아리실 서버가 동작 중이에요.').setMimeType(ContentService.MimeType.TEXT);
 }
 
-const KIOSK_ACTIONS = ['today', 'checkIn', 'walkIn'];
+const KIOSK_ACTIONS = ['today', 'checkIn', 'walkIn', 'requestSync'];
 
 // 현장 화면(index.html)의 요청. doPost가 부른다.
 function kioskApi(token, action, payload) {
@@ -263,12 +355,32 @@ function kioskApi(token, action, payload) {
   if (action === 'today') return kioskToday_();
   if (action === 'checkIn') return withLock_(function() { return checkIn_(data); });
   if (action === 'walkIn') return withLock_(function() { return walkIn_(data); });
+  if (action === 'requestSync') return requestSyncFromKiosk_();
   throw new Error('지원하지 않는 요청입니다.');
 }
 
 function requireKioskToken_(token) {
   const stored = getRequiredProperty_(PROPS.KIOSK_TOKEN);
   if (str_(token) !== stored) throw new Error('현장 화면 주소가 바뀌었어요. 직원에게 문의해 주세요.');
+}
+
+// 현장 화면을 새로고침하면 동기화 PC에 네이버를 바로 읽어 달라고 요청한다.
+// 이미 기다리는 요청이 있으면 그대로 둔다. 2분이 지나도 처리되지 않은 요청은 새 요청으로 바꾼다.
+function requestSyncFromKiosk_() {
+  const pending = syncState_().requestedAt;
+  const pendingAge = pending ? Date.now() - new Date(pending.replace(' ', 'T') + '+09:00').getTime() : Infinity;
+  if (pendingAge > 2 * 60 * 1000) {
+    PropertiesService.getScriptProperties().setProperty(PROPS.SYNC_REQUESTED_AT, nowText_());
+  }
+  return { ok: true, sync: syncState_() };
+}
+
+function syncState_() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    requestedAt: str_(props.getProperty(PROPS.SYNC_REQUESTED_AT)),
+    lastSyncAt: str_(props.getProperty(PROPS.LAST_SYNC_AT))
+  };
 }
 
 function kioskToday_() {
@@ -284,6 +396,7 @@ function kioskToday_() {
     date: today,
     nowMinutes: nowMinutes_(),
     config: publicConfig_(),
+    sync: syncState_(),
     reservations: table.rows
       .filter(function(row) { return row.date === today && isActive_(row); })
       .map(publicReservation_)
@@ -489,6 +602,8 @@ function attendeeAgeGroup_(person) {
 function isAutoCancelDue_(row, today, nowMin) {
   if (row.status !== STATUS.CONFIRMED || !row.date) return false;
   if (row.date < today) return true;
+  // 자동취소된 예약을 직원이 시트에서 '확정'으로 되살린 경우다. 그날은 다시 자동취소하지 않는다.
+  if (row.noShowAt) return false;
   return row.date === today && nowMin >= toMinutes_(row.start) + CLUB_CONFIG.autoCancelMinutes;
 }
 
@@ -518,7 +633,7 @@ function closePastDays_() {
 
 // ───────────────────────── POST 요청 (현장 화면·동기화 PC) ─────────────────────────
 
-// 현장 화면: { kioskToken, action: today|checkIn|walkIn, payload }
+// 현장 화면: { kioskToken, action: today|checkIn|walkIn|requestSync, payload }
 // 동기화 PC: { key, action: syncStatus|syncNaver|naverNoShowResult, ... }
 function doPost(e) {
   let result;
@@ -567,6 +682,7 @@ function markSynced_(handledRequest) {
 // - 오늘 이후 예약: 확정·완료면 시트에 없을 때 새로 넣고, 있으면 바뀐 내용을 맞춘다.
 // - 지난 예약: 새로 넣지 않는다(처음 설치할 때 지난 예약이 한꺼번에 노쇼되지 않게). 상태만 맞춘다.
 // - 네이버에서 취소되면 출석 전 예약은 '취소'로 바꾼다.
+// - 직원이 시트에서 고친 칸은 그대로 둔다. 그 뒤 네이버에서 그 값이 실제로 바뀌었을 때만 네이버 값으로 맞춘다.
 function syncNaver_(body) {
   const today = today_();
   const items = Array.isArray(body.reservations) ? body.reservations.slice(0, 300) : [];
@@ -605,6 +721,9 @@ function syncNaver_(body) {
       lastSyncedAt: now
     };
 
+    const snapshot = {};
+    NAVER_FIELDS.forEach(function(key) { snapshot[key] = String(fields[key]); });
+
     const existing = byNaverNo[naverNo];
     if (!existing) {
       const active = naverStatus === STATUS.CONFIRMED || naverStatus === '완료';
@@ -622,6 +741,7 @@ function syncNaver_(body) {
         naverNoShowAt: '',
         naverNoShowTries: '',
         naverNoShowNote: '',
+        naverSnapshot: JSON.stringify(snapshot),
         createdAt: now,
         updatedAt: now
       }, fields);
@@ -635,12 +755,24 @@ function syncNaver_(body) {
     if (existing.naverStatus !== naverStatus) changes.naverStatus = naverStatus;
     if (existing.status === STATUS.CONFIRMED) {
       if (naverStatus === STATUS.CANCELLED) {
-        changes.status = STATUS.CANCELLED;
-        summary.cancelled += 1;
+        // 이미 네이버 취소를 반영한 뒤 직원이 '확정'으로 되살린 예약은 다시 취소하지 않는다.
+        if (existing.naverStatus !== STATUS.CANCELLED) {
+          changes.status = STATUS.CANCELLED;
+          summary.cancelled += 1;
+        }
       } else if (date >= today) {
-        ['room', 'date', 'start', 'end', 'booker', 'phoneTail', 'naverHeadcount', 'purpose', 'clubName', 'clubMember', 'detailUrl'].forEach(function(key) {
-          if (String(existing[key]) !== String(fields[key]) && fields[key] !== '') changes[key] = fields[key];
+        const before = parseSnapshot_(existing.naverSnapshot);
+        NAVER_FIELDS.forEach(function(key) {
+          // 네이버에서 읽지 못한 값(빈칸)은 지난번 값을 그대로 기억한다.
+          if (fields[key] === '') {
+            if (before && before[key]) snapshot[key] = before[key];
+            return;
+          }
+          const naverChanged = !before || before[key] !== String(fields[key]);
+          if (naverChanged && String(existing[key]) !== String(fields[key])) changes[key] = fields[key];
         });
+        const text = JSON.stringify(snapshot);
+        if (existing.naverSnapshot !== text) changes.naverSnapshot = text;
       }
     }
     const missed = existing.status === STATUS.NO_SHOW || existing.status === STATUS.AUTO_CANCELLED;
@@ -650,6 +782,11 @@ function syncNaver_(body) {
     }
     // 바뀐 것이 없으면 시트에 쓰지 않는다(쓰기 횟수를 줄이려고).
     if (!Object.keys(changes).length) return;
+    const onlySnapshot = Object.keys(changes).every(function(key) { return key === 'naverSnapshot'; });
+    if (onlySnapshot) {
+      writeRowChanges_(table, existing, changes);
+      return;
+    }
     changes.updatedAt = now;
     changes.lastSyncedAt = now;
     if (changes.status !== STATUS.CANCELLED) summary.updated += 1;
@@ -670,6 +807,18 @@ function syncNaver_(body) {
   };
 }
 
+// 네이버에서 읽어 시트에 넣는 칸.
+const NAVER_FIELDS = ['room', 'date', 'start', 'end', 'booker', 'phoneTail', 'naverHeadcount', 'purpose', 'clubName', 'clubMember', 'detailUrl'];
+
+function parseSnapshot_(text) {
+  try {
+    const value = JSON.parse(str_(text));
+    return value && typeof value === 'object' ? value : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 // 네이버에서 노쇼 처리해야 할 예약(최근 며칠 것만, 한 번에 10건).
 function naverNoShowQueue_() {
   if (!isNaverNoShowOn_()) return [];
@@ -679,6 +828,8 @@ function naverNoShowQueue_() {
   const queue = [];
   table.rows.forEach(function(row) {
     if (row.naverNoShow !== '대기') return;
+    // 직원이 시트에서 되살리거나 출석한 예약은 네이버에서 노쇼 처리하지 않는다.
+    if (row.status !== STATUS.AUTO_CANCELLED && row.status !== STATUS.NO_SHOW) return;
     if (row.naverStatus === '완료') {
       writeRowChanges_(table, row, {
         naverNoShow: '실패',
@@ -751,6 +902,12 @@ function roomForProduct_(productName) {
 
 function roomById_(id) {
   return CLUB_CONFIG.rooms.filter(function(room) { return room.id === id; })[0] || null;
+}
+
+// 직원이 시트에 'Joy 1'처럼 적어도 방을 알아본다.
+function normRoom_(value) {
+  const room = roomForProduct_(value);
+  return room ? room.id : str_(value);
 }
 
 function roomLabel_(id) {
@@ -868,7 +1025,10 @@ function addToBuckets_(buckets, person) {
 function buildReportData_(reservations, attendees, start, end) {
   const inRange = function(row) { return row.date >= start && row.date <= end; };
   const resRows = reservations.filter(inRange);
-  const people = attendees.filter(inRange);
+  // 출석한 뒤 취소한 예약의 이용자는 세지 않는다.
+  const dropped = {};
+  reservations.forEach(function(row) { if (!isActive_(row)) dropped[row.id] = true; });
+  const people = attendees.filter(function(row) { return inRange(row) && !dropped[row.reservationId]; });
   const buckets = bucketHeaders_();
 
   // '노쇼'에는 시작 15분 뒤 자동취소된 예약도 센다. '취소'는 네이버에서 직접 취소한 예약이다.
@@ -994,6 +1154,7 @@ function readTable_(name, columns) {
       const value = index[key] >= 0 ? raw[index[key]] : '';
       if (key === 'date' || key === 'startDate' || key === 'endDate') row[key] = normDate_(value);
       else if (key === 'start' || key === 'end') row[key] = normTime_(value);
+      else if (key === 'room') row[key] = normRoom_(value);
       else row[key] = value instanceof Date ? Utilities.formatDate(value, TZ, 'yyyy-MM-dd HH:mm:ss') : str_(value);
     });
     rows.push(row);

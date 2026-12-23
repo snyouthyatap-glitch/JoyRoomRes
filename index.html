@@ -67,6 +67,22 @@
     letter-spacing: -0.02em;
   }
 
+  .sync { display: flex; align-items: center; gap: 10px; }
+  .sync-state { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .refresh {
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font-size: 16px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .refresh:active { background: var(--accent-soft); }
+  .refresh:disabled { color: var(--muted); cursor: default; }
+  .refresh:focus-visible { outline: 3px solid rgba(47, 111, 222, 0.35); outline-offset: 1px; }
+
   .banner {
     margin: 0 24px 8px;
     padding: 10px 14px;
@@ -354,14 +370,15 @@
     .top {
       display: grid;
       grid-template-columns: 1fr auto;
-      grid-template-areas: "title clock" "guide guide" "legend legend";
+      grid-template-areas: "title clock" "guide guide" "legend sync";
       gap: 8px 16px;
       padding: 16px 16px 10px;
     }
     .top > div:first-child { grid-area: title; }
-    .clock { grid-area: clock; align-self: start; font-size: 34px; }
+    .clock { grid-area: clock; align-self: start; justify-self: end; font-size: 34px; }
     .guide { grid-area: guide; font-size: 16px; }
-    .legend { grid-area: legend; }
+    .legend { grid-area: legend; align-self: center; }
+    .sync { grid-area: sync; justify-self: end; }
     .banner { margin: 0 16px 8px; }
     .board-wrap { padding: 0 12px 12px; }
     .col-head { font-size: 17px; }
@@ -388,6 +405,10 @@
       <span><i style="background:var(--accent)"></i>출석 전</span>
       <span><i style="background:var(--ok-soft);box-shadow:inset 0 0 0 1px #bfe3d1"></i>출석 완료</span>
       <span><i style="background:var(--noshow-soft);box-shadow:inset 0 0 0 1px var(--line-strong)"></i>노쇼</span>
+    </div>
+    <div class="sync">
+      <span class="sync-state" id="syncState" role="status"></span>
+      <button type="button" class="refresh" id="refreshBtn">새로고침</button>
     </div>
     <div class="clock" id="clock">--:--</div>
   </div>
@@ -441,7 +462,11 @@
   "use strict";
 
   var TOKEN_KEY = "club-room-kiosk-token";
-  var REFRESH_MS = 60 * 1000;
+  // 시트를 다시 읽는 간격. 직원이 구글 시트에서 고친 내용이 이 시간 안에 화면에 나온다.
+  var REFRESH_MS = 15 * 1000;
+  // 새로고침한 뒤 네이버 동기화가 끝났는지 확인하는 간격과 기다리는 시간.
+  var SYNC_POLL_MS = 4 * 1000;
+  var SYNC_WAIT_MS = 2 * 60 * 1000;
   // 화면 코드가 바뀌었는지(GitHub에 새로 올렸는지) 확인하는 간격. 바뀌었으면 입력 중이 아닐 때 저절로 새로고침한다.
   var UPDATE_CHECK_MS = 10 * 60 * 1000;
   var IDLE_CLOSE_MS = 2 * 60 * 1000;
@@ -454,6 +479,8 @@
     loadedAt: 0,
     form: null,
     idleTimer: 0,
+    loading: null,
+    syncing: false,
     busy: false
   };
 
@@ -539,17 +566,69 @@
     $("banner").classList.toggle("hidden", !message);
   }
 
-  function load() {
-    return api("today")
+  // 이미 읽는 중이면 그 결과를 같이 쓴다. 출석을 저장한 뒤처럼 꼭 새로 읽어야 하면 fresh를 넘긴다.
+  function load(fresh) {
+    if (state.loading && !fresh) return state.loading;
+    var mine = api("today")
       .then(function (data) {
+        if (state.loading !== mine) return;
         state.data = data;
         state.clockOffsetMin = data.nowMinutes - Math.floor(deviceMinutes());
         state.loadedAt = Date.now();
         showBanner("");
+        showSyncState();
         render();
       })
       .catch(function (error) {
+        if (state.loading !== mine) return;
         showBanner("연결이 잠시 끊겼어요 · 자동으로 다시 시도해요 (" + error.message + ")");
+      })
+      .then(function () {
+        if (state.loading === mine) state.loading = null;
+      });
+    state.loading = mine;
+    return mine;
+  }
+
+  // ───── 새로고침 = 네이버 바로 동기화 ─────
+
+  function showSyncState() {
+    var last = state.data && state.data.sync && state.data.sync.lastSyncAt;
+    $("syncState").textContent = state.syncing
+      ? "네이버 확인 중…"
+      : last ? "네이버 확인 " + last.slice(11, 16) : "";
+    $("refreshBtn").disabled = state.syncing;
+  }
+
+  // 동기화 PC에 네이버를 읽어 달라고 요청하고, 끝날 때까지 시간표를 다시 읽는다.
+  function refreshNow(byHand) {
+    if (state.syncing) return;
+    state.syncing = true;
+    showSyncState();
+    load();
+    api("requestSync")
+      .then(function (result) { return waitForSync(result.sync.requestedAt, Date.now() + SYNC_WAIT_MS); })
+      .then(function (done) {
+        if (byHand) toast(done ? "네이버 예약까지 새로 가져왔어요." : "네이버 확인이 늦어지고 있어요. 끝나면 저절로 반영돼요.");
+      })
+      .catch(function () {
+        if (byHand) toast("네이버 확인을 요청하지 못했어요. 잠시 뒤 저절로 반영돼요.");
+      })
+      .then(function () {
+        state.syncing = false;
+        showSyncState();
+      });
+  }
+
+  function waitForSync(requestedAt, deadline) {
+    return new Promise(function (resolve) { setTimeout(resolve, SYNC_POLL_MS); })
+      .then(function () { return load(true); })
+      .then(function () {
+        var sync = state.data && state.data.sync;
+        // 요청은 동기화가 끝나면 서버에서 지워진다.
+        if (sync && sync.requestedAt !== requestedAt) return true;
+        if (Date.now() > deadline) return false;
+        return waitForSync(requestedAt, deadline);
       });
   }
 
@@ -635,7 +714,7 @@
         block.appendChild(el("span", "when", r.start + " ~ " + r.end));
         block.appendChild(el("span", "who", r.booker ? (r.isClub ? r.booker : r.booker + " 님") : "예약"));
         var stateText = r.status === "출석"
-          ? "출석 완료 · " + r.attendeeCount + "명"
+          ? "출석 완료" + (r.attendeeCount ? " · " + r.attendeeCount + "명" : "")
           : r.status === "노쇼" ? "노쇼" : "눌러서 출석하기";
         block.appendChild(el("span", "state", stateText));
         if (r.source === "현장") block.appendChild(el("span", "tag", "현장"));
@@ -916,7 +995,7 @@
         toast(mode === "checkIn"
           ? "출석했어요 · " + result.attendeeCount + "명"
           : "예약과 출석이 끝났어요 · " + result.attendeeCount + "명");
-        return load();
+        return load(true);
       })
       .catch(function (error) {
         state.busy = false;
@@ -924,7 +1003,7 @@
         if (/자동취소/.test(error.message)) {
           closeModal();
           toast(error.message);
-          load();
+          load(true);
         }
       })
       .then(function () {
@@ -942,6 +1021,7 @@
   $("plus").addEventListener("click", function () {
     if (state.form.count < state.form.room.maxHeadcount) { state.form.count += 1; renderPeople(); }
   });
+  $("refreshBtn").addEventListener("click", function () { refreshNow(true); });
   $("consent").addEventListener("change", validate);
   $("activity").addEventListener("input", validate);
   $("booker").addEventListener("input", validate);
@@ -970,10 +1050,14 @@
     if (!state.form) render();
   }, 20 * 1000);
   setInterval(function () {
-    if (!state.form && !state.busy) load();
+    if (!state.form && !state.busy && document.visibilityState === "visible") load();
   }, REFRESH_MS);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && !state.form) load();
+  });
 
-  load();
+  // 앱을 열거나 화면을 새로고침하면 네이버도 바로 확인한다.
+  refreshNow(false);
 })();
 </script>
 </body>

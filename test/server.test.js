@@ -362,3 +362,108 @@ test("노쇼: 네이버 노쇼가 꺼져 있으면 시트에서만 노쇼가 되
   app.properties.NAVER_NO_SHOW = "켜짐";
   assert.equal(post(app, { action: "syncNaver", reservations: [] }).noShowQueue.length, 0);
 });
+
+// 직원이 시트 칸을 직접 고친 것처럼 쓴다.
+function editCell(app, naverNo, header, value) {
+  const sheet = app.spreadsheet.getSheetByName("예약");
+  const head = sheet.rows[0];
+  const row = sheet.rows.find((r) => r[head.indexOf("네이버 예약번호")] === naverNo);
+  row[head.indexOf(header)] = value;
+}
+
+test("시트 수정: 직원이 고친 칸은 동기화가 되돌리지 않고, 네이버에서 바뀐 값만 맞춘다", () => {
+  const app = setup();
+  const original = naver("1001", "Moi 1", "13:00", "15:00", { purpose: "합주" });
+  post(app, { action: "syncNaver", reservations: [original] });
+  editCell(app, "1001", "방", "Joy 2");
+  editCell(app, "1001", "시작", "14:00");
+  editCell(app, "1001", "이용 목적", "");
+
+  assert.equal(post(app, { action: "syncNaver", reservations: [original] }).updated, 0);
+  const shown = kiosk(app, "today").reservations[0];
+  assert.deepEqual([shown.room, shown.start, shown.end, shown.activity], ["joy2", "14:00", "15:00", ""]);
+
+  // 네이버에서 끝나는 시간만 바뀌면 그 칸만 따라간다.
+  post(app, { action: "syncNaver", reservations: [{ ...original, end: "16:00" }] });
+  const row = reservations(app)[0];
+  assert.deepEqual([row.room, row.start, row.end], ["joy2", "14:00", "16:00"]);
+});
+
+test("시트 수정: 취소·자동취소된 예약을 '확정'으로 되살리면 그대로 남는다", () => {
+  const app = setup(`${TODAY}T12:50:00+09:00`);
+  const a = naver("1001", "Moi 1", "13:00", "15:00");
+  const b = naver("1002", "Joy 1", "18:00", "19:00");
+  post(app, { action: "syncNaver", reservations: [a, b] });
+  app.clock.set(`${TODAY}T13:20:00+09:00`);
+  post(app, { action: "syncNaver", reservations: [a, { ...b, status: "취소" }] });
+  assert.deepEqual(reservations(app).map((r) => r.status), ["자동취소", "취소"]);
+
+  editCell(app, "1001", "상태", "확정");
+  editCell(app, "1002", "상태", "확정");
+  const result = post(app, { action: "syncNaver", reservations: [a, { ...b, status: "취소" }] });
+  assert.equal(result.noShowQueue.length, 0);
+  assert.deepEqual(reservations(app).map((r) => r.status), ["확정", "확정"]);
+  assert.equal(checkIn(app, "N1001", 1).ok, true);
+});
+
+test("새로고침: 현장 화면이 동기화를 요청하고, 기다리는 요청은 겹쳐 만들지 않는다", () => {
+  const app = setup();
+  assert.equal(kiosk(app, "requestSync", {}, "wrong").ok, false);
+  const first = kiosk(app, "requestSync").sync.requestedAt;
+  assert.equal(first, "2026-12-10 10:05:00");
+  app.clock.set(`${TODAY}T10:05:30+09:00`);
+  assert.equal(kiosk(app, "requestSync").sync.requestedAt, first);
+  assert.equal(post(app, { action: "syncStatus" }).requestedAt, first);
+
+  post(app, { action: "syncNaver", reservations: [], handledRequest: first });
+  assert.deepEqual(kiosk(app, "today").sync, { requestedAt: "", lastSyncAt: "2026-12-10 10:05:30" });
+
+  // 처리되지 못하고 2분이 넘은 요청은 새 요청으로 바꾼다.
+  kiosk(app, "requestSync");
+  app.clock.set(`${TODAY}T10:08:00+09:00`);
+  assert.equal(kiosk(app, "requestSync").sync.requestedAt, "2026-12-10 10:08:00");
+});
+
+test("직원 메뉴: 노쇼·취소를 되살리고, 직접 취소하고, 출석으로 바꾼다", () => {
+  const app = setup(`${TODAY}T12:50:00+09:00`);
+  const items = [naver("1001", "Moi 1", "13:00", "15:00"), naver("1002", "Joy 1", "13:00", "15:00"), naver("1003", "Joy 2", "13:00", "15:00")];
+  post(app, { action: "syncNaver", reservations: items });
+  const change = (ids, action) => plain(app.context.changeStatus_(ids, action));
+  const status = () => reservations(app).slice(0, 3).map((r) => r.status);
+
+  // 직접 취소하면 화면에서 빠지고, 네이버에 남아 있어도 동기화가 되살리지 않는다.
+  assert.equal(change(["N1003"], "cancel").changed, 1);
+  app.clock.set(`${TODAY}T13:20:00+09:00`);
+  post(app, { action: "syncNaver", reservations: items });
+  assert.deepEqual(status(), ["자동취소", "자동취소", "취소"]);
+  assert.equal(kiosk(app, "today").reservations.length, 0);
+
+  // 그사이 현장 예약이 들어온 칸은 되살리지 않는다.
+  assert.equal(walkIn(app, "joy1", "13:00", "14:00", 1).ok, true);
+  const restored = change(["N1001", "N1002", "N1003"], "restore");
+  assert.equal(restored.changed, 2);
+  assert.match(restored.problems[0], /다른 예약/);
+  assert.equal(post(app, { action: "syncNaver", reservations: items }).noShowQueue.length, 1);
+  assert.deepEqual(status(), ["확정", "자동취소", "확정"]);
+  assert.equal(checkIn(app, "N1001", 1).ok, true);
+
+  // 지난 예약은 '확정'으로 되살리지 않고 출석으로만 바꾼다.
+  app.clock.set("2026-12-11T10:00:00+09:00");
+  post(app, { action: "syncNaver", reservations: [] });
+  assert.match(change(["N1003"], "restore").problems[0], /출석으로 바꾸기/);
+  assert.equal(change(["N1003"], "attend").changed, 1);
+  assert.deepEqual(status(), ["출석", "자동취소", "출석"]);
+});
+
+test("실적: 출석한 뒤 취소한 예약의 이용자는 세지 않는다", () => {
+  const app = setup();
+  walkIn(app, "joy1", "11:00", "12:00", 2);
+  const { id } = reservations(app)[0];
+  app.context.changeStatus_([id], "cancel");
+  app.context.createPeriodReport_(TODAY, TODAY, "테스트");
+  assert.equal(app.drive.spreadsheets[0].spreadsheet.getSheetByName("출석자 명단").rows.length, 1);
+
+  // 되살리면 받아 둔 출석이 그대로 돌아온다.
+  app.context.changeStatus_([id], "restore");
+  assert.equal(reservations(app)[0].status, "출석");
+});
