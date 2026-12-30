@@ -43,7 +43,7 @@ function kiosk(app, action, payload, kioskToken = "kiosk") {
 const GROUPS = ["성인", "고등", "중등", "초등"];
 const people = (n) => Array.from({ length: n }, (_, i) => ({ gender: i % 2 ? "여" : "남", ageGroup: GROUPS[i % GROUPS.length] }));
 const checkIn = (app, reservationId, n, extra = {}) =>
-  kiosk(app, "checkIn", { reservationId, consent: true, activity: "밴드 합주", attendees: people(n), ...extra });
+  kiosk(app, "checkIn", { reservationId, booker: "김하늘", phone: "01012345678", consent: true, activity: "밴드 합주", attendees: people(n), ...extra });
 const walkIn = (app, room, start, end, n, extra = {}) =>
   kiosk(app, "walkIn", { room, start, end, booker: "김하늘", phone: "01012345678", activity: "댄스 연습", consent: true, attendees: people(n), ...extra });
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -156,7 +156,7 @@ test("바로 예약: 겹치는 시간·지난 시간은 막고, 예약과 출석
   assert.match(walkIn(app, "moi1", "09:00", "10:00", 3).error, /지난 시간/);
   assert.match(walkIn(app, "moi1", "21:00", "22:30", 3).error, /운영 시간/);
   assert.match(walkIn(app, "moi1", "10:15", "11:00", 3).error, /시간을 다시/);
-  assert.match(walkIn(app, "moi1", "10:00", "12:00", 3, { booker: " " }).error, /예약자 이름/);
+  assert.match(walkIn(app, "moi1", "10:00", "12:00", 3, { booker: " " }).error, /대표자 이름/);
   assert.match(walkIn(app, "moi1", "10:00", "12:00", 3, { activity: "" }).error, /활동 내용/);
 
   // 10:05에 10:00 칸(아직 안 끝남)은 예약할 수 있다.
@@ -482,4 +482,36 @@ test("당일 예약: 대표자 연락처를 꼭 받고, 시트에만 남긴다",
   assert.equal(JSON.stringify(kiosk(app, "today")).includes("5678"), false);
   app.context.createPeriodReport_(TODAY, TODAY, "테스트");
   assert.equal(JSON.stringify(app.drive.spreadsheets[0].spreadsheet.getSheets().map((s) => s.rows)).includes("5678"), false);
+});
+
+test("대표자·동아리: 네이버 예약 출석도 이름과 연락처를 받고, 동아리면 동아리명을 받는다", () => {
+  const app = setup();
+  const items = [
+    naver("1001", "Moi 1", "13:00", "15:00"),
+    naver("1002", "Joy 1", "13:00", "15:00", { clubName: "스펙트럼" }),
+  ];
+  post(app, { action: "syncNaver", reservations: items });
+  assert.match(checkIn(app, "N1001", 1, { booker: "" }).error, /대표자 이름/);
+  assert.match(checkIn(app, "N1001", 1, { phone: "" }).error, /연락처/);
+  assert.match(checkIn(app, "N1001", 1, { isClub: true, clubName: " " }).error, /동아리명/);
+
+  assert.equal(checkIn(app, "N1001", 1, { isClub: true, clubName: "하모니" }).ok, true);
+  assert.equal(checkIn(app, "N1002", 1, { isClub: true, clubName: "스펙트럼" }).ok, true);
+  assert.equal(walkIn(app, "joy2", "11:00", "12:00", 1, { isClub: true, clubName: "보드게임부" }).ok, true);
+  assert.equal(walkIn(app, "joy3", "11:00", "12:00", 1).ok, true);
+
+  // 네이버 예약자 칸은 그대로 두고, 적은 동아리명은 동기화가 되돌리지 않는다.
+  const before = reservations(app)[0].booker;
+  post(app, { action: "syncNaver", reservations: items });
+  const rows = reservations(app);
+  assert.deepEqual(rows.map((r) => [r.repName, r.phone, r.clubName]), [
+    ["김하늘", "010-1234-5678", "하모니"],
+    ["김하늘", "010-1234-5678", "스펙트럼"],
+    ["김하늘", "010-1234-5678", "보드게임부"],
+    ["김하늘", "010-1234-5678", ""],
+  ]);
+  assert.equal(rows[0].booker, before);
+  const shown = kiosk(app, "today").reservations;
+  assert.deepEqual(shown.map((r) => r.booker).sort(), ["김*늘", "보드게임부", "스펙트럼", "하모니"].sort());
+  assert.equal(JSON.stringify(shown).includes("김하늘"), false);
 });

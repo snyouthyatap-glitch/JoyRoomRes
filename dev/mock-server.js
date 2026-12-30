@@ -65,6 +65,8 @@ function seed() {
   if (sample.status !== "확정") return;
   app.context.checkIn_({
     reservationId: "N900005",
+    booker: "예시",
+    phone: "010-0000-0000",
     consent: true,
     activity: "보드게임",
     attendees: [

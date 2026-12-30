@@ -76,7 +76,8 @@ const COLUMNS = {
     ['end', '종료'],
     ['booker', '예약자'],
     ['phoneTail', '연락처 끝자리'],
-    // 현장 예약에서만 받는다. 현장 화면과 실적 파일에는 내보내지 않는다.
+    // 출석하거나 바로 예약할 때 현장에서 적은 값. 현장 화면과 실적 파일에는 내보내지 않는다.
+    ['repName', '대표자 이름'],
     ['phone', '대표자 연락처'],
     ['naverHeadcount', '네이버 인원'],
     ['purpose', '이용 목적'],
@@ -465,6 +466,15 @@ function normalizePhone_(value) {
   return digits.slice(0, area) + '-' + digits.slice(area, -4) + '-' + digits.slice(-4);
 }
 
+// 현장에서 적은 대표자 이름·연락처와 동아리명. 개인이면 club은 빈칸이다.
+function normalizeContact_(payload) {
+  const name = str_(payload.booker).replace(/\s+/g, ' ');
+  if (!name || name.length > 30) throw new Error('대표자 이름을 입력해 주세요.');
+  const club = cleanClubName_(str_(payload.clubName).replace(/\s+/g, ' ').slice(0, 60));
+  if (payload.isClub === true && !club) throw new Error('동아리명을 입력해 주세요.');
+  return { name: name, club: payload.isClub === true ? club : '', phone: normalizePhone_(payload.phone) };
+}
+
 function checkIn_(payload) {
   const today = today_();
   const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
@@ -477,6 +487,7 @@ function checkIn_(payload) {
     throw new Error('시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나 자동취소된 예약이에요. 빈 시간에 바로 예약해 주세요.');
   }
   if (row.status !== STATUS.CONFIRMED) throw new Error(row.status + ' 처리된 예약이라 출석할 수 없어요.');
+  const contact = normalizeContact_(payload);
   const activity = normalizeActivity_(payload.activity);
   if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
   const room = roomById_(row.room);
@@ -484,13 +495,17 @@ function checkIn_(payload) {
 
   const now = nowText_();
   appendAttendees_(row, attendees, now);
-  writeRowChanges_(table, row, {
+  const changes = {
     status: STATUS.ATTENDED,
+    repName: contact.name,
+    phone: contact.phone,
     activity: activity,
     attendeeCount: attendees.length,
     checkedInAt: now,
     updatedAt: now
-  });
+  };
+  if (contact.club !== cleanClubName_(row.clubName)) changes.clubName = contact.club;
+  writeRowChanges_(table, row, changes);
   return { ok: true, reservationId: row.id, attendeeCount: attendees.length };
 }
 
@@ -508,9 +523,7 @@ function walkIn_(payload) {
     throw new Error('운영 시간(' + CLUB_CONFIG.openTime + '~' + CLUB_CONFIG.closeTime + ') 안에서 골라 주세요.');
   }
   if (startMin + slot <= nowMinutes_()) throw new Error('이미 지난 시간은 예약할 수 없어요.');
-  const booker = str_(payload.booker).replace(/\s+/g, ' ');
-  if (!booker || booker.length > 30) throw new Error('예약자 이름이나 동아리명을 입력해 주세요.');
-  const phone = normalizePhone_(payload.phone);
+  const contact = normalizeContact_(payload);
   const activity = normalizeActivity_(payload.activity);
   if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
   const attendees = normalizeAttendees_(payload.attendees, room.maxHeadcount);
@@ -533,12 +546,13 @@ function walkIn_(payload) {
     date: today,
     start: start,
     end: end,
-    booker: booker,
-    phoneTail: phone.slice(-4),
-    phone: phone,
+    booker: contact.name,
+    phoneTail: contact.phone.slice(-4),
+    repName: contact.name,
+    phone: contact.phone,
     naverHeadcount: '',
     purpose: '',
-    clubName: '',
+    clubName: contact.club,
     clubMember: '',
     activity: activity,
     status: STATUS.ATTENDED,

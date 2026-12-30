@@ -328,6 +328,8 @@
   .chips, .people .person { justify-content: center; }
   .text-input { text-align: center; max-width: 520px; }
   .person .no { width: auto; min-width: 24px; }
+  #kind { display: flex; justify-content: center; }
+  #kind .seg button { min-width: 110px; white-space: nowrap; }
   .consent { justify-content: center; text-align: left; max-width: 620px; margin-left: auto; margin-right: auto; }
   .dialog footer { flex-wrap: wrap; justify-content: center; }
   .dialog footer .error { flex-basis: 100%; text-align: center; }
@@ -428,12 +430,16 @@
           <div class="field-label">끝나는 시간</div>
           <div class="chips" id="endTimes"></div>
         </div>
-        <div id="bookerField" class="hidden">
-          <label class="field-label" for="booker" style="display:block">예약자 이름 또는 동아리명</label>
-          <input class="text-input" id="booker" maxlength="30" placeholder="예) 김하늘, 스펙트럼">
-          <label class="field-label" for="phone" style="display:block">대표자 연락처</label>
-          <input class="text-input" id="phone" type="tel" inputmode="numeric" autocomplete="off" maxlength="13" placeholder="예) 010-1234-5678">
+        <div class="field-label">개인인가요, 동아리인가요?</div>
+        <div id="kind"></div>
+        <div id="clubField" class="hidden">
+          <label class="field-label" for="clubName" style="display:block">동아리명</label>
+          <input class="text-input" id="clubName" maxlength="30" placeholder="예) 스펙트럼">
         </div>
+        <label class="field-label" for="booker" style="display:block">대표자 이름</label>
+        <input class="text-input" id="booker" maxlength="30" placeholder="예) 김하늘">
+        <label class="field-label" for="phone" style="display:block">대표자 연락처</label>
+        <input class="text-input" id="phone" type="tel" inputmode="numeric" autocomplete="off" maxlength="13" placeholder="예) 010-1234-5678">
         <label class="field-label" for="activity" style="display:block">활동 내용</label>
         <input class="text-input" id="activity" maxlength="100" placeholder="예) 밴드 합주, 댄스 연습">
         <p class="field-hint" id="activityHint"></p>
@@ -793,16 +799,16 @@
       mode: "checkIn",
       room: room,
       reservation: reservation,
+      kind: reservation.isClub ? "동아리" : "",
       people: [],
       count: Math.min(Math.max(reservation.headcount || 1, 1), room.maxHeadcount)
     };
     $("dialogTitle").textContent = room.label + " · " + reservation.start + " ~ " + reservation.end;
     $("dialogSub").textContent = (reservation.booker ? reservation.booker + (reservation.isClub ? " 예약이에요. " : " 님 예약이에요. ") : "") +
-      "활동 내용과 이용하는 사람 모두의 정보를 입력하면 출석이 끝나요.";
+      "대표자와 활동 내용, 이용하는 사람 모두의 정보를 입력하면 출석이 끝나요.";
     $("endTimeField").classList.add("hidden");
-    $("bookerField").classList.add("hidden");
     $("submitBtn").textContent = "출석하기";
-    openModal(reservation.activity || "");
+    openModal(reservation.activity || "", reservation.isClub ? reservation.booker : "");
   }
 
   function openWalkIn(room, slotStart) {
@@ -817,6 +823,7 @@
     state.form = {
       mode: "walkIn",
       room: room,
+      kind: "",
       start: slotStart,
       ends: ends,
       end: ends[Math.min(1, ends.length - 1)],
@@ -826,10 +833,9 @@
     $("dialogTitle").textContent = room.label + " · " + fromMin(slotStart) + "부터 바로 예약";
     $("dialogSub").textContent = "끝나는 시간과 이용하는 사람 정보를 입력하면 예약과 출석이 함께 끝나요.";
     $("endTimeField").classList.remove("hidden");
-    $("bookerField").classList.remove("hidden");
     $("submitBtn").textContent = "예약하고 출석하기";
     renderEndTimes();
-    openModal("");
+    openModal("", "");
   }
 
   function renderEndTimes() {
@@ -848,20 +854,20 @@
     });
   }
 
-  function openModal(activity) {
-    var walkIn = state.form.mode === "walkIn";
+  function openModal(activity, clubName) {
     state.form.tried = false;
     $("consent").checked = false;
     $("formError").textContent = "";
     $("booker").value = "";
     $("phone").value = "";
+    $("clubName").value = clubName;
+    $("kind").innerHTML = "";
+    $("kind").appendChild(choiceGroup(["개인", "동아리"], state.form, "kind", function (option) { return option; }));
     $("activity").value = activity;
     $("activityHint").textContent = activity
       ? "네이버 예약 때 적은 이용 목적이에요. 다르면 고쳐 주세요."
       : "어떤 활동을 하는지 직접 적어 주세요.";
-    $("consentText").textContent = walkIn
-      ? "예약 확인과 연락, 이용 실적 집계를 위해 예약자 이름(또는 동아리명), 대표자 연락처, 이용자의 성별·연령대를 수집해요. 연락처는 예약과 관련된 연락에만 써요. 동의합니다."
-      : "출석 확인과 이용 실적 집계를 위해 이용자의 성별·연령대를 수집해요. 수집한 정보는 출석 확인과 실적 보고에만 써요. 동의합니다.";
+    $("consentText").textContent = "예약·출석 확인과 연락, 이용 실적 집계를 위해 대표자 이름과 연락처, 동아리명, 이용자의 성별·연령대를 수집해요. 연락처는 예약과 관련된 연락에만 써요. 동의합니다.";
     renderPeople();
     $("modal").classList.remove("hidden");
     resetIdle();
@@ -874,6 +880,7 @@
     $("people").innerHTML = "";
     $("booker").value = "";
     $("phone").value = "";
+    $("clubName").value = "";
     $("activity").value = "";
   }
 
@@ -957,8 +964,10 @@
   function formProblem() {
     var form = state.form;
     if (form.mode === "walkIn" && !form.end) return "끝나는 시간을 골라 주세요.";
-    if (form.mode === "walkIn" && !$("booker").value.trim()) return "예약자 이름 또는 동아리명을 입력해 주세요.";
-    if (form.mode === "walkIn" && phoneProblem()) return phoneProblem();
+    if (!form.kind) return "개인인지 동아리인지 골라 주세요.";
+    if (form.kind === "동아리" && !$("clubName").value.trim()) return "동아리명을 입력해 주세요.";
+    if (!$("booker").value.trim()) return "대표자 이름을 입력해 주세요.";
+    if (phoneProblem()) return phoneProblem();
     if (!$("activity").value.trim()) return "활동 내용을 입력해 주세요.";
     var problem = "";
     form.people.some(function (person, index) {
@@ -973,9 +982,11 @@
     var form = state.form;
     if (!form) return false;
     var problem = formProblem();
+    $("clubField").classList.toggle("hidden", form.kind !== "동아리");
+    $("clubName").setAttribute("aria-invalid", String(form.tried && form.kind === "동아리" && !$("clubName").value.trim()));
     $("activity").setAttribute("aria-invalid", String(form.tried && !$("activity").value.trim()));
-    $("booker").setAttribute("aria-invalid", String(form.tried && form.mode === "walkIn" && !$("booker").value.trim()));
-    $("phone").setAttribute("aria-invalid", String(form.tried && form.mode === "walkIn" && Boolean(phoneProblem())));
+    $("booker").setAttribute("aria-invalid", String(form.tried && !$("booker").value.trim()));
+    $("phone").setAttribute("aria-invalid", String(form.tried && Boolean(phoneProblem())));
     if (form.tried && !state.busy) $("formError").textContent = problem;
     $("submitBtn").disabled = state.busy;
     return !problem;
@@ -994,19 +1005,23 @@
     var attendees = form.people.map(function (p) {
       return { gender: p.gender, ageGroup: p.ageGroup };
     });
-    var activity = $("activity").value.trim();
-    var request = form.mode === "checkIn"
-      ? api("checkIn", { reservationId: form.reservation.id, activity: activity, attendees: attendees, consent: true })
-      : api("walkIn", {
-        room: form.room.id,
-        start: fromMin(form.start),
-        end: fromMin(form.end),
-        booker: $("booker").value.trim(),
-        phone: $("phone").value,
-        activity: activity,
-        attendees: attendees,
-        consent: true
-      });
+    var payload = {
+      isClub: form.kind === "동아리",
+      clubName: form.kind === "동아리" ? $("clubName").value.trim() : "",
+      booker: $("booker").value.trim(),
+      phone: $("phone").value,
+      activity: $("activity").value.trim(),
+      attendees: attendees,
+      consent: true
+    };
+    if (form.mode === "checkIn") {
+      payload.reservationId = form.reservation.id;
+    } else {
+      payload.room = form.room.id;
+      payload.start = fromMin(form.start);
+      payload.end = fromMin(form.end);
+    }
+    var request = api(form.mode, payload);
 
     state.busy = true;
     $("submitBtn").disabled = true;
@@ -1048,6 +1063,7 @@
   $("refreshBtn").addEventListener("click", function () { refreshNow(true); });
   $("consent").addEventListener("change", validate);
   $("activity").addEventListener("input", validate);
+  $("clubName").addEventListener("input", validate);
   $("booker").addEventListener("input", validate);
   $("phone").addEventListener("input", function (event) {
     // 가운데를 고치는 중이면 커서가 튀지 않게 그대로 둔다.
