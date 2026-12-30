@@ -714,7 +714,7 @@
         } else {
           button.setAttribute("aria-label", room.label + " " + fromMin(slotStart) + " 바로 예약");
           button.appendChild(el("span", "plus", "+ 바로 예약"));
-          button.addEventListener("click", openWalkIn.bind(null, room, slotStart));
+          button.addEventListener("click", openWalkIn.bind(null, room));
         }
         body.appendChild(button);
       }
@@ -842,7 +842,7 @@
     return ends;
   }
 
-  function openWalkIn(room, slotStart) {
+  function openWalkIn(room) {
     var starts = freeStarts(room);
     if (!starts.length) return;
     state.form = {
@@ -853,8 +853,8 @@
       people: [],
       count: 1
     };
-    // 누른 칸을 먼저 골라 둔다. 그사이 지난 칸이 됐으면 고를 수 있는 가장 이른 시간으로 한다.
-    pickStart(starts.indexOf(slotStart) >= 0 ? slotStart : starts[0], 60);
+    // 칸을 정확히 누르지 않는 일이 많아, 어느 칸을 눌러도 지금 시간(차 있으면 가장 이른 빈 시간)을 먼저 골라 둔다.
+    pickStart(starts[0], 60);
     $("dialogSub").textContent = "시간과 이용하는 사람 정보를 입력하면 예약과 출석이 함께 끝나요.";
     $("timeField").classList.remove("hidden");
     $("submitBtn").textContent = "예약하고 출석하기";
