@@ -432,7 +432,7 @@
           <div class="chips" id="endTimes"></div>
         </div>
         <div id="kindField">
-          <div class="field-label">개인인가요, 동아리인가요?</div>
+          <div class="field-label">센터 소속 동아리인가요?</div>
           <div id="kind"></div>
         </div>
         <div id="clubField" class="hidden">
@@ -871,12 +871,13 @@
     // 네이버 예약에 이미 적혀 있으면 다시 묻지 않는다.
     $("kindField").classList.toggle("hidden", Boolean(state.form.kind));
     $("kind").innerHTML = "";
-    $("kind").appendChild(choiceGroup(["개인", "동아리"], state.form, "kind", function (option) { return option; }));
+    var kindText = function (option) { return option === "동아리" ? "네" : "아니요"; };
+    $("kind").appendChild(choiceGroup(["동아리", "개인"], state.form, "kind", kindText, kindText));
     $("activity").value = activity;
     $("activityHint").textContent = activity
       ? "네이버 예약 때 적은 이용 목적이에요. 다르면 고쳐 주세요."
       : "어떤 활동을 하는지 직접 적어 주세요.";
-    $("consentText").textContent = "예약·출석 확인과 연락, 이용 실적 집계를 위해 대표자 이름과 연락처, 동아리명, 이용자의 성별·연령대를 수집해요. 연락처는 예약과 관련된 연락에만 써요. 동의합니다.";
+    $("consentText").textContent = "예약·출석 확인과 연락, 이용 실적 집계를 위해 대표자 이름과 연락처, 센터 소속 동아리 여부(소속이면 동아리명), 이용자의 성별·연령대를 수집해요. 연락처는 예약과 관련된 연락에만 써요. 동의합니다.";
     renderPeople();
     $("modal").classList.remove("hidden");
     resetIdle();
@@ -927,10 +928,10 @@
   }
 
   // 하나만 고르는 버튼 묶음(성별, 연령대).
-  function choiceGroup(options, person, key, labelFor) {
+  function choiceGroup(options, person, key, labelFor, textFor) {
     var seg = el("div", "seg");
     options.forEach(function (option) {
-      var b = el("button", "", option);
+      var b = el("button", "", textFor ? textFor(option) : option);
       b.type = "button";
       b.setAttribute("aria-pressed", String(person[key] === option));
       b.setAttribute("aria-label", labelFor(option));
@@ -1002,7 +1003,7 @@
   function formProblem() {
     var form = state.form;
     if (form.mode === "walkIn" && !form.end) return "끝나는 시간을 골라 주세요.";
-    if (!form.kind) return "개인인지 동아리인지 골라 주세요.";
+    if (!form.kind) return "센터 소속 동아리인지 골라 주세요.";
     if (form.kind === "동아리" && !$("clubName").value.trim()) return "동아리명을 입력해 주세요.";
     if (!$("booker").value.trim()) return "대표자 이름을 입력해 주세요.";
     if (phoneProblem()) return phoneProblem();
