@@ -243,6 +243,7 @@ function createServices(spreadsheet, properties, inbox) {
       parseCsv(text) { return String(text).split(/\r?\n/).filter(Boolean).map((line) => line.split(",")); },
     },
     GmailApp: {
+      getMessagesForThreads: (threads) => threads.map((thread) => thread.getMessages()),
       search(query, start, max) {
         return inbox.slice(start, start + max).map((mail) => ({
           getMessages: () => [{ getFrom: () => mail.from, getDate: () => new Date(mail.date), getBody: () => mail.html }],

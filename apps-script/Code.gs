@@ -1039,9 +1039,10 @@ function applyNaverNoShowResults_(body) {
 // - 접수 메일: 아직 확정 전이라 넣지 않는다.
 // 메일은 읽기만 하고 지우거나 보내지 않는다. 같은 메일을 다시 읽어도 결과는 같다.
 
-const NAVER_MAIL_QUERY = '{from:naver.com from:navercorp.com from:"네이버 예약"}';
+// 네이버에서 오는 다른 메일까지 열면 느려서, 보낸 사람 이름이 '네이버 예약'인 것만 찾는다.
+const NAVER_MAIL_QUERY = 'from:"네이버 예약"';
 const NAVER_MAIL_SENDER = /@([a-z0-9-]+\.)*(naver|navercorp)\.com$/i;
-const NAVER_MAIL_FIRST_DAYS = 30;
+const NAVER_MAIL_FIRST_DAYS = 7;
 const NAVER_MAIL_PAGE = 100;
 const NAVER_MAIL_MAX_PAGES = 5;
 
@@ -1116,8 +1117,9 @@ function naverMessagesSince_(since) {
   for (let page = 0; page < NAVER_MAIL_MAX_PAGES; page += 1) {
     const threads = GmailApp.search(query, page * NAVER_MAIL_PAGE, NAVER_MAIL_PAGE);
     // 제목이 같은 메일은 한 묶음으로 오므로 묶음 안의 메일을 모두 본다.
-    threads.forEach(function(thread) {
-      thread.getMessages().forEach(function(message) {
+    // 한 통씩 부르면 느리므로 한꺼번에 가져온다.
+    GmailApp.getMessagesForThreads(threads).forEach(function(threadMessages) {
+      threadMessages.forEach(function(message) {
         if (message.getDate().getTime() >= since) messages.push(message);
       });
     });
