@@ -15,7 +15,7 @@
     - 2026-12-18 바꾼 방식: 1분마다 `--if-due`로 깨어나 서버에 '지금 동기화' 요청(시트 메뉴)이 있는지 묻고, 요청이 있거나 10분이 지났을 때만 크롬을 연다. 등록은 `automation/register-sync-task.ps1`(기본 1분).
     - 2026-12-23 확인: 스케줄러가 아직 예전 등록(10분, `--if-due` 없음)이다. 사용자가 등록 스크립트를 실행해야 즉시 동기화가 된다. Claude가 등록을 실행하는 것은 권한에서 막혔다.
     - `--if-due`는 08~22시에 한 번 깨어나면 50초 동안 10초마다 요청을 확인한다. 현장 화면 새로고침(`requestSync`)도 같은 요청을 쓴다.
-  - 실행 기록은 `outputs/naver-club-sync.log`에 남는다.
+  - 실행 기록은 `outputs/naver-club-sync.log`에 남는다. 트레이 아이콘(`automation/sync-tray.ps1`)은 이 기록만 읽어 상태를 보여 준다. 기록 문구 `서버 반영: `, `실패: `, `NAVER_LOGIN_REQUIRED`를 바꾸면 같이 고친다. `-Install`은 사용자가 직접 실행한다.
   - 설정은 `automation/config.json`에 있다. 동기화 키가 들어 있으니 git에 올리지 않는다. 채팅에 키를 다시 적지 않는다.
   - 네이버 로그인 정보는 `automation/.naver-state/chrome-profile`에 있다. 로그인이 풀리면 `node automation/naver-club-sync.js --setup-login`을 실행하고 사용자가 직접 로그인한다.
   - 이 셸에서 직접 실행할 때는 `NODE_USE_SYSTEM_CA=1`이 이미 잡혀 있다. 작업 스케줄러는 `--use-system-ca`가 있어야 한다.
