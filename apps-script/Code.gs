@@ -431,10 +431,18 @@ function publicReservation_(row) {
     source: row.source,
     booker: club || maskName_(row.booker),
     isClub: Boolean(club),
+    kind: clubKind_(row),
     activity: str_(row.activity) || str_(row.purpose),
     headcount: Number(row.naverHeadcount) || 0,
     attendeeCount: Number(row.attendeeCount) || 0
   };
+}
+
+// 네이버에 적힌 값으로 개인인지 동아리인지 정한다. 모르면 빈칸을 주고 현장 화면이 묻는다.
+function clubKind_(row) {
+  const member = str_(row.clubMember);
+  if (cleanClubName_(row.clubName) || /^해당/.test(member)) return '동아리';
+  return /^비\s*해당/.test(member) ? '개인' : '';
 }
 
 // 네이버 '동아리명' 칸에 동아리가 아닌 답(없음, -, 해당 없음 등)을 쓴 경우는 버린다.

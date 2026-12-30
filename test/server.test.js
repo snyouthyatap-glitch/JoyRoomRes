@@ -515,3 +515,16 @@ test("대표자·동아리: 네이버 예약 출석도 이름과 연락처를 �
   assert.deepEqual(shown.map((r) => r.booker).sort(), ["김*늘", "보드게임부", "스펙트럼", "하모니"].sort());
   assert.equal(JSON.stringify(shown).includes("김하늘"), false);
 });
+
+test("개인·동아리: 네이버에 적힌 값으로 정하고, 모르면 빈칸을 보내 화면이 묻는다", () => {
+  const app = setup();
+  post(app, { action: "syncNaver", reservations: [
+    naver("1001", "Moi 1", "13:00", "15:00", { clubName: "스펙트럼", clubMember: "해당(소속 동아리)" }),
+    naver("1002", "Moi2", "13:00", "15:00", { clubName: "", clubMember: "해당(소속 동아리)" }),
+    naver("1003", "Joy 1", "13:00", "15:00", { clubName: "없음", clubMember: "비해당(비소속 동아리)" }),
+    naver("1004", "Joy 2", "13:00", "15:00", { clubName: "댄스부", clubMember: "비해당(비소속 동아리)" }),
+    naver("1005", "Joy 3", "13:00", "15:00", { clubName: "", clubMember: "" }),
+  ] });
+  const kinds = Object.fromEntries(kiosk(app, "today").reservations.map((r) => [r.id, r.kind]));
+  assert.deepEqual(kinds, { N1001: "동아리", N1002: "동아리", N1003: "개인", N1004: "동아리", N1005: "" });
+});

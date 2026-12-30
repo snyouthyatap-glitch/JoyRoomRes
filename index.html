@@ -430,8 +430,10 @@
           <div class="field-label">끝나는 시간</div>
           <div class="chips" id="endTimes"></div>
         </div>
-        <div class="field-label">개인인가요, 동아리인가요?</div>
-        <div id="kind"></div>
+        <div id="kindField">
+          <div class="field-label">개인인가요, 동아리인가요?</div>
+          <div id="kind"></div>
+        </div>
         <div id="clubField" class="hidden">
           <label class="field-label" for="clubName" style="display:block">동아리명</label>
           <input class="text-input" id="clubName" maxlength="30" placeholder="예) 스펙트럼">
@@ -799,7 +801,7 @@
       mode: "checkIn",
       room: room,
       reservation: reservation,
-      kind: reservation.isClub ? "동아리" : "",
+      kind: reservation.kind || (reservation.isClub ? "동아리" : ""),
       people: [],
       count: Math.min(Math.max(reservation.headcount || 1, 1), room.maxHeadcount)
     };
@@ -861,6 +863,8 @@
     $("booker").value = "";
     $("phone").value = "";
     $("clubName").value = clubName;
+    // 네이버 예약에 이미 적혀 있으면 다시 묻지 않는다.
+    $("kindField").classList.toggle("hidden", Boolean(state.form.kind));
     $("kind").innerHTML = "";
     $("kind").appendChild(choiceGroup(["개인", "동아리"], state.form, "kind", function (option) { return option; }));
     $("activity").value = activity;
