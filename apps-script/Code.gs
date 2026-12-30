@@ -4,7 +4,7 @@
 // - 현장 시간표 화면: GitHub Pages(index.html)가 웹 앱 주소로 POST한다(현장키 필요).
 //   이용자 정보가 주소(URL)에 실리지 않도록 GET·JSONP는 쓰지 않는다.
 // - 네이버 동기화 PC: 웹 앱 주소로 POST한다(동기화 키 필요).
-// - 시트 메뉴 '동아리실 관리': 초기 설정, 지금 네이버 동기화, 키 재발급, 기간별 실적 파일 만들기
+// - 시트 메뉴 '동아리실 관리': 초기 설정, 지금 네이버 동기화, 키 재발급, 실적 시트 만들기
 //
 // 비밀값(현장키, 동기화 키)은 Script Properties에만 둔다. 이 파일에 적지 않는다.
 
@@ -36,7 +36,6 @@ const CLUB_CONFIG = {
 const PROPS = {
   KIOSK_TOKEN: 'KIOSK_TOKEN',
   SYNC_KEY: 'SYNC_KEY',
-  REPORT_FOLDER_ID: 'REPORT_FOLDER_ID',
   // '켜짐'일 때만 동기화 PC가 네이버에서 노쇼 처리한다. 없거나 다른 값이면 꺼짐(기본).
   NAVER_NO_SHOW: 'NAVER_NO_SHOW',
   // 시트 메뉴 '지금 네이버 동기화'를 누른 시각. 동기화 PC가 1분마다 확인하고 동기화한 뒤 지운다.
@@ -46,8 +45,7 @@ const PROPS = {
 
 const SHEETS = {
   RESERVATIONS: '예약',
-  ATTENDEES: '출석자',
-  REPORTS: '실적 파일'
+  ATTENDEES: '출석자'
 };
 
 const STATUS = {
@@ -76,7 +74,7 @@ const COLUMNS = {
     ['end', '종료'],
     ['booker', '예약자'],
     ['phoneTail', '연락처 끝자리'],
-    // 출석하거나 바로 예약할 때 현장에서 적은 값. 현장 화면과 실적 파일에는 내보내지 않는다.
+    // 출석하거나 바로 예약할 때 현장에서 적은 값. 현장 화면과 실적 시트에는 내보내지 않는다.
     ['repName', '대표자 이름'],
     ['phone', '대표자 연락처'],
     ['naverHeadcount', '네이버 인원'],
@@ -113,14 +111,6 @@ const COLUMNS = {
     ['age', '나이'],
     ['ageGroup', '연령대'],
     ['checkedInAt', '출석 시각']
-  ],
-  reports: [
-    ['createdAt', '만든 시각'],
-    ['startDate', '시작일'],
-    ['endDate', '종료일'],
-    ['fileName', '파일 이름'],
-    ['url', '주소'],
-    ['createdBy', '만든 방법']
   ]
 };
 
@@ -140,8 +130,8 @@ function onOpen() {
     .addItem('선택한 예약 취소하기', 'cancelSelected')
     .addItem('선택한 예약 출석으로 바꾸기', 'attendSelected')
     .addSeparator()
-    .addItem('기간별 실적 파일 만들기', 'createPeriodReportFromMenu')
-    .addItem('지난달 실적 파일 만들기', 'createLastMonthReport')
+    .addItem('기간 골라 실적 시트 만들기', 'createPeriodReportFromMenu')
+    .addItem('이번 달 실적 지금 갱신', 'refreshMonthReportNow')
     .addItem('출석 없는 예약 자동취소 지금 정리', 'closePastDaysNow')
     .addItem('네이버 노쇼 자동 처리 켜기/끄기', 'toggleNaverNoShow')
     .addSeparator()
@@ -158,8 +148,8 @@ function setupClubRoom() {
   installTriggers_();
   SpreadsheetApp.getUi().alert(
     '동아리실 초기 설정을 마쳤어요',
-    '1) 시트(예약·출석자·실적 파일)를 만들었어요.\n' +
-      '2) 시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 예약은 자동취소하고, 매달 1일 아침에 지난달 실적 파일을 만들어요.\n\n' +
+    '1) 시트(예약·출석자)를 만들었어요.\n' +
+      '2) 시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 예약은 자동취소하고, 이번 달 실적 시트를 한 시간마다 갱신해요. 달이 바뀌면 지난달 시트는 숨겨요.\n\n' +
       '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
       props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
       '현장 화면 주소는 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
@@ -326,16 +316,17 @@ function rotateSyncKey() {
 }
 
 function installTriggers_() {
-  const handlers = ['closePastDaysTrigger', 'createLastMonthReportTrigger'];
+  const handlers = ['closePastDaysTrigger', 'createLastMonthReportTrigger', 'refreshMonthReportTrigger'];
   ScriptApp.getProjectTriggers().forEach(function(trigger) {
     if (handlers.indexOf(trigger.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(trigger);
   });
   ScriptApp.newTrigger('closePastDaysTrigger').timeBased().everyDays(1).atHour(0).create();
-  ScriptApp.newTrigger('createLastMonthReportTrigger').timeBased().onMonthDay(1).atHour(6).create();
+  ScriptApp.newTrigger('refreshMonthReportTrigger').timeBased().everyHours(1).create();
 }
 
 function closePastDaysTrigger() {
   withLock_(function() { return closePastDays_(); });
+  refreshMonthReportTrigger();
 }
 
 function closePastDaysNow() {
@@ -684,6 +675,12 @@ function doPost(e) {
       result = syncStatus_();
     } else if (body.action === 'syncNaver') {
       result = withLock_(function() { return syncNaver_(body); });
+      // 실적 시트를 못 고쳐도 동기화는 끝난 것이다. 다음 차례에 다시 고친다.
+      try {
+        refreshMonthReportTrigger();
+      } catch (error) {
+        console.error('월별 실적 갱신 실패: ' + (error.message || error));
+      }
     } else if (body.action === 'naverNoShowResult') {
       result = withLock_(function() { return applyNaverNoShowResults_(body); });
     } else {
@@ -950,92 +947,134 @@ function roomLabel_(id) {
   return room ? room.label : id;
 }
 
-// ───────────────────────── 기간별 실적 ─────────────────────────
+// ───────────────────────── 실적 시트 ─────────────────────────
+// 이 파일 안에 시트로 만든다.
+// - 월별: '실적 2026-12'. 저절로 만들고 갱신한다. 달이 바뀌면 새 시트를 만들고 지난달 시트는 숨긴다.
+// - 기간: '실적 2026-12-01~2026-12-15'. 직원이 메뉴에서 기간을 골라 만든다.
+
+const MONTH_REPORT_NAME = /^실적 \d{4}-\d{2}$/;
+// 달이 바뀐 뒤에도 이 날짜까지는 지난달 시트를 함께 고친다(직원이 지난 예약을 늦게 고치는 경우).
+const LAST_MONTH_REFRESH_DAYS = 7;
 
 function createPeriodReportFromMenu() {
   const ui = SpreadsheetApp.getUi();
-  const first = ui.prompt('기간별 실적 파일', '시작일을 입력해 주세요 (예: 2026-12-01)', ui.ButtonSet.OK_CANCEL);
+  const first = ui.prompt('기간 골라 실적 시트 만들기', '시작일을 입력해 주세요 (예: 2026-12-01)', ui.ButtonSet.OK_CANCEL);
   if (first.getSelectedButton() !== ui.Button.OK) return;
-  const second = ui.prompt('기간별 실적 파일', '종료일을 입력해 주세요 (예: 2026-12-31)', ui.ButtonSet.OK_CANCEL);
+  const second = ui.prompt('기간 골라 실적 시트 만들기', '종료일을 입력해 주세요 (예: 2026-12-31)', ui.ButtonSet.OK_CANCEL);
   if (second.getSelectedButton() !== ui.Button.OK) return;
-  const result = createPeriodReport_(first.getResponseText(), second.getResponseText(), '메뉴');
-  ui.alert('실적 파일을 만들었어요', result.fileName + '\n' + result.url, ui.ButtonSet.OK);
+  let name;
+  try {
+    name = createPeriodReport_(first.getResponseText(), second.getResponseText());
+  } catch (error) {
+    ui.alert(error.message || String(error));
+    return;
+  }
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  sheet.showSheet();
+  sheet.activate();
+  ui.alert('「' + name + '」 시트를 만들었어요.');
 }
 
-function createLastMonthReport() {
-  const range = lastMonthRange_(today_());
-  const result = createPeriodReport_(range.start, range.end, '메뉴(지난달)');
-  SpreadsheetApp.getUi().alert('실적 파일을 만들었어요', result.fileName + '\n' + result.url, SpreadsheetApp.getUi().ButtonSet.OK);
-}
-
-function createLastMonthReportTrigger() {
-  const range = lastMonthRange_(today_());
-  createPeriodReport_(range.start, range.end, '자동(매달 1일)');
-}
-
-function lastMonthRange_(today) {
-  const year = Number(today.slice(0, 4));
-  const month = Number(today.slice(5, 7));
-  const prevYear = month === 1 ? year - 1 : year;
-  const prevMonth = month === 1 ? 12 : month - 1;
-  const start = prevYear + '-' + pad2_(prevMonth) + '-01';
-  const end = addDays_(year + '-' + pad2_(month) + '-01', -1);
-  return { start: start, end: end };
-}
-
-function createPeriodReport_(startInput, endInput, createdBy) {
+function createPeriodReport_(startInput, endInput) {
   const start = normDate_(startInput);
   const end = normDate_(endInput);
   if (!start || !end || end < start) throw new Error('시작일과 종료일을 YYYY-MM-DD 형식으로 입력해 주세요.');
   if (datesBetween_(start, end).length > 366) throw new Error('기간은 최대 366일까지 고를 수 있어요.');
-  closePastDaysTrigger();
-
-  const reservations = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows;
-  const attendees = readTable_(SHEETS.ATTENDEES, COLUMNS.attendees).rows;
-  const report = buildReportData_(reservations, attendees, start, end);
-
-  const fileName = '동아리실 실적 ' + start + '~' + end;
-  const spreadsheet = SpreadsheetApp.create(fileName);
-  DriveApp.getFileById(spreadsheet.getId()).moveTo(getReportFolder_());
-  const sheets = [
-    ['요약', report.summary],
-    ['일별', report.daily],
-    ['예약 목록', report.reservations],
-    ['출석자 명단', report.attendees]
-  ];
-  sheets.forEach(function(entry, index) {
-    const sheet = index === 0 ? spreadsheet.getSheets()[0].setName(entry[0]) : spreadsheet.insertSheet(entry[0]);
-    const values = entry[1];
-    sheet.getRange(1, 1, values.length, values[0].length).setNumberFormat('@').setValues(values);
-    sheet.setFrozenRows(1);
-    sheet.getRange(1, 1, 1, values[0].length).setFontWeight('bold').setBackground('#e8f0fe');
+  const name = '실적 ' + start + '~' + end;
+  withLock_(function() {
+    closePastDays_();
+    writeReportSheet_(name, start, end);
   });
-
-  const url = spreadsheet.getUrl();
-  appendRows_(SHEETS.REPORTS, COLUMNS.reports, [{
-    createdAt: nowText_(),
-    startDate: start,
-    endDate: end,
-    fileName: fileName,
-    url: url,
-    createdBy: createdBy || ''
-  }]);
-  return { ok: true, fileName: fileName, url: url };
+  return name;
 }
 
-function getReportFolder_() {
-  const props = PropertiesService.getScriptProperties();
-  const id = props.getProperty(PROPS.REPORT_FOLDER_ID);
-  if (id) {
-    try {
-      return DriveApp.getFolderById(id);
-    } catch (error) {
-      // 폴더가 지워졌으면 새로 만든다.
-    }
+function refreshMonthReportNow() {
+  const name = refreshMonthReportTrigger();
+  SpreadsheetApp.getUi().alert('「' + name + '」 시트를 갱신했어요.');
+}
+
+function refreshMonthReportTrigger() {
+  return withLock_(function() { return refreshMonthReport_(); });
+}
+
+// 예전 버전이 매달 1일에 걸어 둔 트리거가 부르는 이름이다. 초기 설정을 다시 하면 그 트리거는 없어진다.
+function createLastMonthReportTrigger() {
+  refreshMonthReportTrigger();
+}
+
+function refreshMonthReport_() {
+  const today = today_();
+  const month = today.slice(0, 7);
+  const name = '실적 ' + month;
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const isNewMonth = !spreadsheet.getSheetByName(name);
+
+  const last = lastMonthRange_(today);
+  const lastName = '실적 ' + last.start.slice(0, 7);
+  if (spreadsheet.getSheetByName(lastName) && (isNewMonth || Number(today.slice(8)) <= LAST_MONTH_REFRESH_DAYS)) {
+    writeReportSheet_(lastName, last.start, last.end);
   }
-  const folder = DriveApp.createFolder('동아리실 실적');
-  props.setProperty(PROPS.REPORT_FOLDER_ID, folder.getId());
-  return folder;
+  writeReportSheet_(name, month + '-01', today);
+
+  // 달이 바뀐 때 한 번만 숨긴다. 직원이 나중에 숨김을 풀면 그대로 둔다.
+  if (isNewMonth) {
+    spreadsheet.getSheets().forEach(function(sheet) {
+      if (sheet.getName() !== name && MONTH_REPORT_NAME.test(sheet.getName())) sheet.hideSheet();
+    });
+  }
+  return name;
+}
+
+function lastMonthRange_(today) {
+  const end = addDays_(today.slice(0, 7) + '-01', -1);
+  return { start: end.slice(0, 7) + '-01', end: end };
+}
+
+// 한 시트에 요약, 일별, 예약 목록, 출석자 명단을 위에서 아래로 쓴다. 같은 이름의 시트가 있으면 새로 고쳐 쓴다.
+function writeReportSheet_(name, start, end) {
+  const report = buildReportData_(
+    readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows,
+    readTable_(SHEETS.ATTENDEES, COLUMNS.attendees).rows,
+    start,
+    end
+  );
+  const sections = [
+    { title: '요약', values: report.summary, numbers: true },
+    { title: '일별', values: report.daily, numbers: true },
+    { title: '예약 목록', values: report.reservations },
+    { title: '출석자 명단', values: report.attendees }
+  ];
+  const width = Math.max.apply(null, sections.map(function(section) { return section.values[0].length; }));
+  const lines = [['동아리실 ' + name], ['기간 ' + start + ' ~ ' + end + ' · 마지막 갱신 ' + nowText_().slice(0, 16)]];
+  sections.forEach(function(section) {
+    lines.push([], [section.title]);
+    section.headerRow = lines.length + 1;
+    section.values.forEach(function(line) { lines.push(line); });
+  });
+  const values = lines.map(function(line) {
+    const full = line.slice();
+    while (full.length < width) full.push('');
+    return full;
+  });
+
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = spreadsheet.getSheetByName(name) || spreadsheet.insertSheet(name, spreadsheet.getSheets().length);
+  sheet.clear();
+  if (values.length > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), values.length - sheet.getMaxRows());
+
+  // 날짜·시간이 날짜 값으로 바뀌지 않게 글자로 두고, 건수·인원만 숫자로 둬서 더할 수 있게 한다.
+  sheet.getRange(1, 1, values.length, width).setNumberFormat('@');
+  sections.forEach(function(section) {
+    if (section.numbers) {
+      sheet.getRange(section.headerRow + 1, 2, section.values.length - 1, section.values[0].length - 1).setNumberFormat('General');
+    }
+  });
+  sheet.getRange(1, 1, values.length, width).setValues(values);
+  sheet.getRange(1, 1).setFontWeight('bold').setFontSize(14);
+  sections.forEach(function(section) {
+    sheet.getRange(section.headerRow - 1, 1).setFontWeight('bold').setFontSize(12);
+    sheet.getRange(section.headerRow, 1, 1, section.values[0].length).setFontWeight('bold').setBackground('#e8f0fe');
+  });
 }
 
 function bucketHeaders_() {
@@ -1135,7 +1174,6 @@ function buildReportData_(reservations, attendees, start, end) {
 function ensureSheets_() {
   getSheet_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   getSheet_(SHEETS.ATTENDEES, COLUMNS.attendees);
-  getSheet_(SHEETS.REPORTS, COLUMNS.reports);
 }
 
 // 날짜·시간이 자동으로 날짜 값으로 바뀌지 않게 모든 칸을 '일반 텍스트'로 둔다.

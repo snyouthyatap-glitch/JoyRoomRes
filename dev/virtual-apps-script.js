@@ -94,6 +94,9 @@ class VirtualSheet {
   }
   getName() { return this.name; }
   setName(name) { this.name = name; return this.__proxy; }
+  hideSheet() { this.hidden = true; return this.__proxy; }
+  showSheet() { this.hidden = false; return this.__proxy; }
+  isSheetHidden() { return Boolean(this.hidden); }
   getSheetId() { return this.spreadsheet.sheets.indexOf(this.__proxy) + 1; }
   cell(row, column) {
     const value = (this.rows[row - 1] || [])[column - 1];
@@ -183,7 +186,7 @@ function formatDate(value, timeZone, pattern) {
     .replace("HH", parts.hour).replace("mm", parts.minute).replace("ss", parts.second);
 }
 
-function createServices(spreadsheet, properties, drive) {
+function createServices(spreadsheet, properties) {
   const cache = new Map();
   const cacheApi = {
     get(key) {
@@ -239,26 +242,12 @@ function createServices(spreadsheet, properties, drive) {
       },
       parseCsv(text) { return String(text).split(/\r?\n/).filter(Boolean).map((line) => line.split(",")); },
     },
-    DriveApp: {
-      getFolderById(id) {
-        if (!drive.folders[id]) throw new Error("폴더가 없습니다.");
-        return drive.folders[id];
-      },
-      createFolder(name) {
-        const id = `folder-${Object.keys(drive.folders).length + 1}`;
-        drive.folders[id] = { name, files: [], getId: () => id, getName: () => name };
-        return drive.folders[id];
-      },
-      getFileById(id) {
-        return { moveTo(folder) { folder.files.push(id); return this; } };
-      },
-    },
     ScriptApp: {
       getProjectTriggers: () => [],
       deleteTrigger() {},
       getService: () => ({ getUrl: () => "http://127.0.0.1:8790/exec" }),
       newTrigger() {
-        const chain = { timeBased: () => chain, everyDays: () => chain, atHour: () => chain, onMonthDay: () => chain, create() {} };
+        const chain = { timeBased: () => chain, everyDays: () => chain, atHour: () => chain, everyHours: () => chain, create() {} };
         return chain;
       },
     },
@@ -288,24 +277,14 @@ function createClock() {
 function createVirtualAppsScript({ sheets = {}, properties = {} } = {}) {
   const spreadsheet = new VirtualSpreadsheet(sheets);
   const props = { ...properties };
-  const drive = { folders: {}, spreadsheets: [] };
   const { clock, ClockDate } = createClock();
-  const services = createServices(spreadsheet, props, drive);
-  services.SpreadsheetApp.create = (name) => {
-    const created = new VirtualSpreadsheet({ 시트1: [] });
-    const id = `report-${drive.spreadsheets.length + 1}`;
-    created.getId = () => id;
-    created.getName = () => name;
-    created.getUrl = () => `https://docs.google.com/spreadsheets/d/${id}`;
-    drive.spreadsheets.push({ id, name, spreadsheet: created });
-    return created;
-  };
+  const services = createServices(spreadsheet, props);
   const context = vm.createContext({ ...services, console, Date: ClockDate, Math, JSON, Intl, Number, String, Array, Object, RegExp });
   const source = fs.readFileSync(SCRIPT_PATH, "utf8");
   vm.runInContext(`${source}\nthis.__constants = { CLUB_CONFIG, PROPS, SHEETS, COLUMNS, STATUS, SOURCE };`, context, {
     filename: "Code.gs",
   });
-  return { context, spreadsheet, properties: props, drive, clock, constants: context.__constants };
+  return { context, spreadsheet, properties: props, clock, constants: context.__constants };
 }
 
 module.exports = { createVirtualAppsScript };

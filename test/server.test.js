@@ -46,6 +46,13 @@ const checkIn = (app, reservationId, n, extra = {}) =>
   kiosk(app, "checkIn", { reservationId, booker: "김하늘", phone: "01012345678", consent: true, activity: "밴드 합주", attendees: people(n), ...extra });
 const walkIn = (app, room, start, end, n, extra = {}) =>
   kiosk(app, "walkIn", { room, start, end, booker: "김하늘", phone: "01012345678", activity: "댄스 연습", consent: true, attendees: people(n), ...extra });
+// 실적 시트에서 제목(요약·일별 등) 아래 표만 꺼낸다(머리글 포함).
+const section = (app, sheetName, title) => {
+  const { rows } = app.spreadsheet.getSheetByName(sheetName);
+  const from = rows.findIndex((row) => row[0] === title) + 1;
+  const length = rows.slice(from).findIndex((row) => row.every((cell) => cell === ""));
+  return rows.slice(from, length < 0 ? undefined : from + length);
+};
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const reservations = (app) => plain(app.context.readTable_("예약", app.constants.COLUMNS.reservations).rows);
 
@@ -304,7 +311,7 @@ test("노쇼: 7일이 넘은 예약은 네이버에서 자동 처리하지 않�
   assert.equal(reservations(app)[0].naverNoShow, "실패");
 });
 
-test("실적: 방별·연령대별로 세고(자동취소는 노쇼로) 드라이브 폴더에 파일을 만든다", () => {
+test("실적: 방별·연령대별로 세고(자동취소는 노쇼로) 같은 파일에 시트로 만든다", () => {
   const app = setup();
   post(app, {
     action: "syncNaver",
@@ -319,13 +326,9 @@ test("실적: 방별·연령대별로 세고(자동취소는 노쇼로) 드라�
   post(app, { action: "syncNaver", reservations: [naver("1003", "Joy 2", "16:00", "18:00", { status: "취소" })] });
   app.clock.set("2026-12-11T08:00:00+09:00");
 
-  const result = app.context.createPeriodReport_("2026-12-01", "2026-12-31", "테스트");
-  assert.equal(result.fileName, "동아리실 실적 2026-12-01~2026-12-31");
-  assert.equal(app.drive.spreadsheets.length, 1);
-  assert.equal(Object.values(app.drive.folders)[0].files.length, 1);
-
-  const report = app.drive.spreadsheets[0].spreadsheet;
-  const summary = report.getSheetByName("요약").rows;
+  const name = app.context.createPeriodReport_("2026-12-01", "2026-12-31");
+  assert.equal(name, "실적 2026-12-01~2026-12-31");
+  const summary = section(app, name, "요약");
   const header = summary[0];
   const col = (name) => header.indexOf(name);
   const moi1 = summary.find((row) => row[0] === "Moi 1");
@@ -335,13 +338,16 @@ test("실적: 방별·연령대별로 세고(자동취소는 노쇼로) 드라�
   assert.equal(total[col("성인(남)")], 2);
   assert.equal(total[col("고등(여)")], 2);
   assert.equal(total[col("중등(남)")], 2);
-  assert.equal(report.getSheetByName("일별").rows.length, 32);
-  const attendeeSheet = report.getSheetByName("출석자 명단").rows;
+  assert.equal(section(app, name, "일별").length, 32);
+  const attendeeSheet = section(app, name, "출석자 명단");
   assert.equal(attendeeSheet.length, 7);
   assert.equal(attendeeSheet[0].includes("이름"), false);
 
-  const listed = app.context.readTable_("실적 파일", app.constants.COLUMNS.reports).rows;
-  assert.equal(listed[0].url, result.url);
+  // 같은 기간을 다시 만들면 시트를 늘리지 않고 고쳐 쓴다.
+  const count = app.spreadsheet.getSheets().length;
+  app.context.createPeriodReport_("2026-12-01", "2026-12-31");
+  assert.equal(app.spreadsheet.getSheets().length, count);
+  assert.equal(section(app, name, "출석자 명단").length, 7);
 });
 
 test("실적: 지난달 기간 계산", () => {
@@ -460,8 +466,8 @@ test("실적: 출석한 뒤 취소한 예약의 이용자는 세지 않는다", 
   walkIn(app, "joy1", "11:00", "12:00", 2);
   const { id } = reservations(app)[0];
   app.context.changeStatus_([id], "cancel");
-  app.context.createPeriodReport_(TODAY, TODAY, "테스트");
-  assert.equal(app.drive.spreadsheets[0].spreadsheet.getSheetByName("출석자 명단").rows.length, 1);
+  const name = app.context.createPeriodReport_(TODAY, TODAY);
+  assert.equal(section(app, name, "출석자 명단").length, 1);
 
   // 되살리면 받아 둔 출석이 그대로 돌아온다.
   app.context.changeStatus_([id], "restore");
@@ -478,10 +484,10 @@ test("당일 예약: 대표자 연락처를 꼭 받고, 시트에만 남긴다",
   assert.equal(walkIn(app, "joy2", "11:00", "12:00", 1, { phone: "02 123 4567" }).ok, true);
   assert.deepEqual(reservations(app).map((r) => [r.phone, r.phoneTail]), [["010-1234-5678", "5678"], ["02-123-4567", "4567"]]);
 
-  // 현장 화면과 실적 파일로는 나가지 않는다.
+  // 현장 화면과 실적 시트로는 나가지 않는다.
   assert.equal(JSON.stringify(kiosk(app, "today")).includes("5678"), false);
-  app.context.createPeriodReport_(TODAY, TODAY, "테스트");
-  assert.equal(JSON.stringify(app.drive.spreadsheets[0].spreadsheet.getSheets().map((s) => s.rows)).includes("5678"), false);
+  const name = app.context.createPeriodReport_(TODAY, TODAY);
+  assert.equal(JSON.stringify(app.spreadsheet.getSheetByName(name).rows).includes("5678"), false);
 });
 
 test("대표자·동아리: 네이버 예약 출석도 이름과 연락처를 받고, 동아리면 동아리명을 받는다", () => {
@@ -527,4 +533,40 @@ test("개인·동아리: 네이버에 적힌 값으로 정하고, 모르면 빈�
   ] });
   const kinds = Object.fromEntries(kiosk(app, "today").reservations.map((r) => [r.id, r.kind]));
   assert.deepEqual(kinds, { N1001: "동아리", N1002: "동아리", N1003: "개인", N1004: "동아리", N1005: "" });
+});
+
+test("월별 실적: 동기화 때 저절로 갱신되고, 달이 바뀌면 지난달을 마무리해 숨기고 새 시트를 만든다", () => {
+  const app = setup("2026-12-31T12:50:00+09:00");
+  const sheet = (name) => app.spreadsheet.getSheetByName(name);
+  const total = (name) => section(app, name, "요약").at(-1);
+  const item = naver("1001", "Moi 1", "13:00", "15:00", { date: "2026-12-31" });
+  post(app, { action: "syncNaver", reservations: [item] });
+  assert.equal(total("실적 2026-12")[6], 1);
+  assert.equal(section(app, "실적 2026-12", "일별").length, 32);
+  app.context.createPeriodReport_("2026-12-01", "2026-12-15");
+
+  // 자정이 지나면 출석 없던 예약까지 정리해 지난달에 넣고 숨긴다. 기간 시트는 숨기지 않는다.
+  app.clock.set("2027-01-01T00:20:00+09:00");
+  app.context.closePastDaysTrigger();
+  assert.equal(total("실적 2026-12")[4], 1);
+  assert.equal(sheet("실적 2026-12").isSheetHidden(), true);
+  assert.equal(sheet("실적 2027-01").isSheetHidden(), false);
+  assert.equal(sheet("실적 2026-12-01~2026-12-15").isSheetHidden(), false);
+
+  // 1월 초에 지난 예약을 출석으로 고치면 지난달에도 들어가고, 직원이 숨김을 풀면 다시 숨기지 않는다.
+  sheet("실적 2026-12").showSheet();
+  app.context.changeStatus_(["N1001"], "attend");
+  app.context.refreshMonthReportTrigger();
+  assert.deepEqual([total("실적 2026-12")[3], total("실적 2026-12")[4]], [1, 0]);
+  assert.equal(sheet("실적 2026-12").isSheetHidden(), false);
+});
+
+test("월별 실적: 실적 갱신이 실패해도 동기화는 성공한다", () => {
+  const app = setup();
+  app.context.refreshMonthReport_ = () => { throw new Error("시트 오류"); };
+  const { error } = console;
+  console.error = () => {};
+  const result = post(app, { action: "syncNaver", reservations: [naver("1001", "Moi 1", "13:00", "15:00")] });
+  console.error = error;
+  assert.deepEqual([result.ok, result.created], [true, 1]);
 });
