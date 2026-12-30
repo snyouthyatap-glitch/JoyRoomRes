@@ -35,6 +35,10 @@ const POLL_HOURS = { from: 8, to: 22 };
 const DETAIL_CACHE_VERSION = 2;
 const DEFAULT_BASE_URL = "https://partner.booking.naver.com/bizes/1002115/booking-list-view";
 const LIST_PAGE_LIMIT = 50;
+// PC를 꺼도 시간표가 나오게 앞으로 며칠 예약을 미리 읽는다. 하루씩 읽으므로 한 시간에 한 번만 한다.
+const AHEAD_DAYS = 7;
+const AHEAD_INTERVAL_MS = 60 * 60 * 1000;
+const LAST_AHEAD_FILE = path.join(OUTPUT_DIR, "naver-club-last-ahead.json");
 const DETAIL_FETCH_LIMIT = 15;
 // 예약 상세 패널의 '노쇼' 버튼(확정 예약에만 있다. 네이버가 다음 날 아침 자동 완료하면 사라진다).
 const NO_SHOW_SELECTOR = "[data-tst_click_link='noshow'], a[href$='/noshow'], button:has-text('노쇼')";
@@ -443,8 +447,8 @@ async function markNoShowOnNaver(context, config, item) {
   }
 }
 
-async function readNaver(context, page, config) {
-  const today = seoulDate();
+// 하루치 예약을 읽는다(기본은 오늘).
+async function readNaver(context, page, config, today = seoulDate()) {
   const from = today;
   await page.goto(listUrl(config.baseUrl, from, today), { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
   await waitForPageReady(page, config.timeoutMs);
@@ -455,23 +459,39 @@ async function readNaver(context, page, config) {
   }
   const products = await selectClubProducts(page, config.productKeyword, config.timeoutMs);
   const rows = (await collectRows(page)).filter((row) => row.rawText.includes(config.productKeyword));
-  log(`네이버 목록: 상품 ${products}개, 오늘(${today}) 예약 ${rows.length}건`);
+  log(`네이버 목록: 상품 ${products}개, ${today === seoulDate() ? "오늘" : "미리"}(${today}) 예약 ${rows.length}건`);
   if (rows.length >= LIST_PAGE_LIMIT) log(`주의: 목록이 ${LIST_PAGE_LIMIT}건으로 잘렸을 수 있어요. 뒤쪽 예약이 빠졌는지 확인해 주세요.`);
   const detailed = await enrichWithDetails(context, config, rows);
   return detailed.map((row) => toUploadItem(row, today, config.productKeyword)).filter(Boolean);
 }
 
 // 마지막으로 동기화를 '시작한' 시각. 실패해도 남겨서, 네이버 로그인이 풀렸을 때 1분마다 크롬을 띄우지 않게 한다.
-function readLastAttempt() {
+function readLastAttempt(file = LAST_SYNC_FILE) {
   try {
-    return Date.parse(JSON.parse(fs.readFileSync(LAST_SYNC_FILE, "utf8")).startedAt) || 0;
+    return Date.parse(JSON.parse(fs.readFileSync(file, "utf8")).startedAt) || 0;
   } catch {
     return 0;
   }
 }
 
-function writeLastAttempt() {
-  fs.writeFileSync(LAST_SYNC_FILE, JSON.stringify({ startedAt: new Date().toISOString() }), "utf8");
+// 앞으로 7일 예약을 미리 넣는다. 실패해도 오늘 동기화는 이미 끝났으므로 기록만 남긴다.
+async function syncAhead(context, page, config) {
+  if (Date.now() - readLastAttempt(LAST_AHEAD_FILE) < AHEAD_INTERVAL_MS) return;
+  writeLastAttempt(LAST_AHEAD_FILE);
+  try {
+    const items = [];
+    for (let day = 1; day <= AHEAD_DAYS; day += 1) {
+      items.push(...(await readNaver(context, page, config, seoulDate(day))));
+    }
+    const result = await postToServer(config, { action: "syncNaver", reservations: items });
+    log(`미리 가져오기(${AHEAD_DAYS}일): 새 예약 ${result.created}, 바뀜 ${result.updated}, 취소 ${result.cancelled}`);
+  } catch (error) {
+    log(`미리 가져오기 실패: ${error.message}`);
+  }
+}
+
+function writeLastAttempt(file = LAST_SYNC_FILE) {
+  fs.writeFileSync(file, JSON.stringify({ startedAt: new Date().toISOString() }), "utf8");
 }
 
 // 서버가 주는 요청 시각("2026-12-18 14:05:09", 서울 시각) → 밀리초
@@ -565,6 +585,9 @@ async function main() {
     const result = await postToServer(config, { action: "syncNaver", reservations: items, handledRequest });
     log(`서버 반영: 새 예약 ${result.created}, 바뀜 ${result.updated}, 취소 ${result.cancelled}, 노쇼 ${result.noShows}, 네이버 노쇼 대기 ${result.noShowQueue.length}`);
     for (const skipped of result.skipped || []) log(`건너뜀 ${skipped.naverNo}: ${skipped.reason}`);
+
+    // 새로고침 요청으로 돌 때는 바로 끝내고, 정해진 차례에만 미리 읽는다.
+    if (!handledRequest) await syncAhead(context, page, config);
 
     if (!config.noShow || !result.noShowQueue.length) return;
     const results = [];

@@ -614,3 +614,47 @@ test("동아리 목록: 현장에서 적은 이름도 맞추고, 처음 보는 �
   assert.deepEqual(reservations(app).map((r) => r.clubName), ["픽 앤 캐쳐", "픽앤캐쳐", "새동아리"]);
   assert.deepEqual(clubRows(app).map((r) => [r[0], r[2]]), [["픽앤캐쳐", ""], ["새동아리", "확인 필요"]]);
 });
+
+// 실제로 받은 알림 메일(2026-12-30)과 같은 문구. 표 모양은 짐작이다.
+const mail = (title, no, when, extra = {}) => ({
+  from: '"네이버 예약" <noreply@naver.com>',
+  date: `${TODAY}T10:00:00+09:00`,
+  html: `<html><head><style>.a{color:red}</style></head><body><p>야탑유스센터</p><p>${title}</p><table>
+    <tr><th>예약자명</th><td>안*우님</td></tr><tr><th>예약신청 일시</th><td>2026.12.30. 14:38:35</td></tr>
+    <tr><th>예약번호</th><td>${no}</td></tr><tr><th>예약상품</th><td>[동아리실] 3층&nbsp;Moi2(소속 동아리 전용)</td></tr>
+    <tr><th>이용일시</th><td>${when}</td></tr><tr><th>결제상태</th><td>-</td></tr></table></body></html>`,
+  ...extra,
+});
+const RECEIVED = "<b>새로운 예약이 접수</b> 되었습니다. 기다리고 있는 고객님을 위해 빠른 예약 확정 부탁 드립니다.";
+const CONFIRMED = "<b>새로운 예약이 확정</b> 되었습니다.";
+const CANCELLED = "고객님이 <b>예약을 취소</b> 하셨습니다.";
+
+test("알림 메일: 확정되면 넣고, 취소되면 빼고, 접수만 된 예약은 넣지 않는다", () => {
+  const app = setup();
+  app.inbox.push(
+    mail(RECEIVED, "1453970458", "2026.12.10.(목) 오전 10:00~오후 12:00"),
+    mail(RECEIVED, "1453964113", "2027.01.29.(금) 오후 1:30~오후 2:30"),
+    mail(CONFIRMED, "1453970458", "2026.12.10.(목) 오전 10:00~오후 12:00", { date: `${TODAY}T10:01:00+09:00` }),
+    mail(CONFIRMED, "1453970999", "2026.12.10.(목) 오후 1:00~오후 2:00", { from: "가짜 <a@naver.com.example.org>" }),
+  );
+  const first = plain(app.context.readNaverMailTrigger());
+  assert.deepEqual(first, { mails: 3, unreadable: 0, rejected: 1, created: 1, cancelled: 0 });
+  const [row] = reservations(app);
+  assert.deepEqual([row.naverNo, row.room, row.date, row.start, row.end, row.booker, row.status],
+    ["1453970458", "moi2", "2026-12-10", "10:00", "12:00", "안*우", "확정"]);
+  assert.equal(app.properties.LAST_SYNC_AT, undefined);
+  assert.equal(app.context.readNaverMailTrigger().created, 0);
+
+  // PC가 켜지면 메일에 없던 동아리명이 채워지고, 같은 예약이 두 번 들어가지 않는다.
+  post(app, { action: "syncNaver", reservations: [naver("1453970458", "Moi2", "10:00", "12:00", { clubName: "스펙트럼" })] });
+  assert.deepEqual(reservations(app).map((r) => r.clubName), ["스펙트럼"]);
+
+  app.inbox.push(mail(CANCELLED, "1453970458", "2026.12.10.(목) 오전 10:00~오후 12:00", { date: `${TODAY}T10:04:00+09:00` }));
+  assert.equal(app.context.readNaverMailTrigger().cancelled, 1);
+  assert.deepEqual(reservations(app).map((r) => r.status), ["취소"]);
+
+  // 직원이 되살린 예약은 같은 메일을 다시 읽어도 취소되지 않는다.
+  app.context.changeStatus_(["N1453970458"], "restore");
+  assert.equal(app.context.readNaverMailTrigger().cancelled, 0);
+  assert.equal(reservations(app)[0].status, "확정");
+});

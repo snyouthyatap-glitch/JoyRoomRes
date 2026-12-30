@@ -40,7 +40,9 @@ const PROPS = {
   NAVER_NO_SHOW: 'NAVER_NO_SHOW',
   // 시트 메뉴 '지금 네이버 동기화'를 누른 시각. 동기화 PC가 1분마다 확인하고 동기화한 뒤 지운다.
   SYNC_REQUESTED_AT: 'SYNC_REQUESTED_AT',
-  LAST_SYNC_AT: 'LAST_SYNC_AT'
+  LAST_SYNC_AT: 'LAST_SYNC_AT',
+  // 네이버 예약 알림 메일을 어디까지 읽었는지(밀리초).
+  MAIL_READ_UNTIL: 'MAIL_READ_UNTIL'
 };
 
 const SHEETS = {
@@ -137,6 +139,7 @@ function onOpen() {
     .addItem('초기 설정 (처음 한 번)', 'setupClubRoom')
     .addItem('현장 화면 주소 보기', 'showKioskUrl')
     .addItem('지금 네이버 동기화', 'requestSyncNow')
+    .addItem('네이버 예약 메일 지금 확인', 'readNaverMailNow')
     .addSeparator()
     .addItem('선택한 예약 되살리기 (노쇼·취소 → 확정)', 'restoreSelected')
     .addItem('선택한 예약 취소하기', 'cancelSelected')
@@ -161,7 +164,8 @@ function setupClubRoom() {
   SpreadsheetApp.getUi().alert(
     '동아리실 초기 설정을 마쳤어요',
     '1) 시트(예약·출석자·동아리 목록)를 만들었어요.\n' +
-      '2) 시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 예약은 자동취소하고, 이번 달 실적 시트를 한 시간마다 갱신해요. 달이 바뀌면 지난달 시트는 숨겨요.\n\n' +
+      '2) 시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 예약은 자동취소하고, 이번 달 실적 시트를 한 시간마다 갱신해요. 달이 바뀌면 지난달 시트는 숨겨요.\n' +
+      '3) 네이버 예약 알림 메일을 5분마다 읽어서, PC가 꺼져 있어도 확정·취소를 반영해요.\n\n' +
       '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
       props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
       '현장 화면 주소는 메뉴 「현장 화면 주소 보기」에서 확인하세요.\n' +
@@ -328,12 +332,13 @@ function rotateSyncKey() {
 }
 
 function installTriggers_() {
-  const handlers = ['closePastDaysTrigger', 'createLastMonthReportTrigger', 'refreshMonthReportTrigger'];
+  const handlers = ['closePastDaysTrigger', 'createLastMonthReportTrigger', 'refreshMonthReportTrigger', 'readNaverMailTrigger'];
   ScriptApp.getProjectTriggers().forEach(function(trigger) {
     if (handlers.indexOf(trigger.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(trigger);
   });
   ScriptApp.newTrigger('closePastDaysTrigger').timeBased().everyDays(1).atHour(0).create();
   ScriptApp.newTrigger('refreshMonthReportTrigger').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('readNaverMailTrigger').timeBased().everyMinutes(5).create();
 }
 
 function closePastDaysTrigger() {
@@ -938,7 +943,8 @@ function syncNaver_(body) {
 
   if (newRows.length) appendRows_(SHEETS.RESERVATIONS, COLUMNS.reservations, newRows);
   const closed = closePastDays_();
-  markSynced_(body.handledRequest);
+  // 메일로 읽은 것은 네이버를 직접 확인한 것이 아니므로 동기화 시각을 남기지 않는다.
+  if (!body.fromMail) markSynced_(body.handledRequest);
   return {
     ok: true,
     created: summary.created,
@@ -1024,6 +1030,138 @@ function applyNaverNoShowResults_(body) {
     failed += 1;
   });
   return { ok: true, done: done, failed: failed };
+}
+
+// ───────────────────────── 네이버 예약 알림 메일 ─────────────────────────
+// 동기화 PC가 꺼져 있어도 확정·취소를 반영하려고, 이 구글 계정의 Gmail로 오는 네이버 예약 알림을 읽는다.
+// - 확정 메일: 시트에 없는 예약만 새로 넣는다. 이미 있으면 PC가 네이버에서 직접 읽은 값을 그대로 둔다.
+// - 취소 메일: 시트에 있는 예약을 취소로 바꾼다.
+// - 접수 메일: 아직 확정 전이라 넣지 않는다.
+// 메일은 읽기만 하고 지우거나 보내지 않는다. 같은 메일을 다시 읽어도 결과는 같다.
+
+const NAVER_MAIL_QUERY = '{from:naver.com from:navercorp.com from:"네이버 예약"}';
+const NAVER_MAIL_SENDER = /@([a-z0-9-]+\.)*(naver|navercorp)\.com$/i;
+const NAVER_MAIL_FIRST_DAYS = 30;
+const NAVER_MAIL_PAGE = 100;
+const NAVER_MAIL_MAX_PAGES = 5;
+
+function readNaverMailTrigger() {
+  const props = PropertiesService.getScriptProperties();
+  const until = Number(props.getProperty(PROPS.MAIL_READ_UNTIL)) || 0;
+  const startedAt = Date.now();
+  // 늦게 도착하는 메일을 놓치지 않게 한 시간을 겹쳐 읽는다.
+  const since = until ? until - 60 * 60 * 1000 : startedAt - NAVER_MAIL_FIRST_DAYS * 86400000;
+  const result = readNaverMail_(since);
+  props.setProperty(PROPS.MAIL_READ_UNTIL, String(startedAt));
+  return result;
+}
+
+function readNaverMailNow() {
+  const result = readNaverMail_(Date.now() - NAVER_MAIL_FIRST_DAYS * 86400000);
+  SpreadsheetApp.getUi().alert(
+    '네이버 예약 메일 확인',
+    '최근 ' + NAVER_MAIL_FIRST_DAYS + '일 동안 온 동아리실 예약 메일 ' + result.mails + '통을 읽었어요.\n' +
+      '새 예약 ' + result.created + '건, 취소 ' + result.cancelled + '건을 반영했어요.' +
+      (result.unreadable ? '\n내용을 읽지 못한 메일이 ' + result.unreadable + '통 있어요.' : '') +
+      (result.rejected ? '\n보낸 주소가 네이버가 아니어서 쓰지 않은 메일이 ' + result.rejected + '통 있어요.' : '') +
+      (result.mails ? '' : '\n\n네이버 알림을 받는 Gmail이 이 시트를 만든 구글 계정인지 확인해 주세요.'),
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
+}
+
+function readNaverMail_(since) {
+  const summary = { mails: 0, unreadable: 0, rejected: 0, created: 0, cancelled: 0 };
+  const found = [];
+  naverMessagesSince_(since).forEach(function(message) {
+    const text = mailText_(message.getBody());
+    if (text.indexOf('예약번호') === -1 || text.indexOf('[동아리실]') === -1) return;
+    const address = str_(message.getFrom()).replace(/^.*<|>.*$/g, '').trim();
+    if (!NAVER_MAIL_SENDER.test(address)) {
+      summary.rejected += 1;
+      return;
+    }
+    summary.mails += 1;
+    const item = parseNaverMail_(text);
+    if (item) found.push({ at: message.getDate().getTime(), item: item });
+    else summary.unreadable += 1;
+  });
+
+  // 예약마다 가장 나중 메일만 쓴다.
+  const latest = {};
+  found.sort(function(a, b) { return a.at - b.at; }).forEach(function(entry) {
+    if (entry.item.status !== '접수') latest[entry.item.naverNo] = entry.item;
+  });
+  const numbers = Object.keys(latest);
+  if (!numbers.length) return summary;
+
+  return withLock_(function() {
+    const known = {};
+    readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows.forEach(function(row) { known[row.naverNo] = true; });
+    const items = numbers.map(function(no) { return latest[no]; }).filter(function(item) {
+      return item.status === STATUS.CANCELLED ? known[item.naverNo] : !known[item.naverNo];
+    });
+    // 한 번에 받는 양(300건)을 넘지 않게 나눈다.
+    for (let i = 0; i < items.length; i += 300) {
+      const result = syncNaver_({ reservations: items.slice(i, i + 300), fromMail: true });
+      summary.created += result.created;
+      summary.cancelled += result.cancelled;
+    }
+    return summary;
+  });
+}
+
+function naverMessagesSince_(since) {
+  const query = NAVER_MAIL_QUERY + ' after:' + Math.floor(since / 1000);
+  const messages = [];
+  for (let page = 0; page < NAVER_MAIL_MAX_PAGES; page += 1) {
+    const threads = GmailApp.search(query, page * NAVER_MAIL_PAGE, NAVER_MAIL_PAGE);
+    // 제목이 같은 메일은 한 묶음으로 오므로 묶음 안의 메일을 모두 본다.
+    threads.forEach(function(thread) {
+      thread.getMessages().forEach(function(message) {
+        if (message.getDate().getTime() >= since) messages.push(message);
+      });
+    });
+    if (threads.length < NAVER_MAIL_PAGE) break;
+  }
+  return messages;
+}
+
+function mailText_(html) {
+  return str_(html)
+    .replace(/<(style|script|title)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&#(\d+);/g, function(match, code) { return String.fromCharCode(Number(code)); })
+    .replace(/&#x([0-9a-f]+);/gi, function(match, code) { return String.fromCharCode(parseInt(code, 16)); })
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ');
+}
+
+// 메일 글자 → { naverNo, status: 접수|확정|취소, productName, date, start, end, booker }. 읽지 못하면 null.
+function parseNaverMail_(text) {
+  const pick = function(pattern) { return (text.match(pattern) || [])[1] || ''; };
+  // 제목 문장으로 판단한다. 접수 메일 아래쪽에도 '예약 확정'이라는 말이 있어 조사까지 맞춘다.
+  const status = /예약이 ?접수/.test(text) ? '접수'
+    : /예약[을이] ?취소/.test(text) ? STATUS.CANCELLED
+    : /예약이 ?확정/.test(text) ? STATUS.CONFIRMED : '';
+  const naverNo = pick(/예약번호 ?(\d{6,})/);
+  const productName = pick(/예약상품 ?(.+?) ?이용일시/);
+  const when = text.match(/이용일시 ?(\d{4})\. ?(\d{1,2})\. ?(\d{1,2})\.? ?\(.\) ?(오전|오후) ?(\d{1,2}):(\d{2}) ?~ ?(오전|오후)? ?(\d{1,2}):(\d{2})/);
+  if (!status || !naverNo || !productName || !when) return null;
+  const time = function(period, hour, minute) {
+    return pad2_((Number(hour) % 12) + (period === '오후' ? 12 : 0)) + ':' + minute;
+  };
+  return {
+    naverNo: naverNo,
+    status: status,
+    productName: productName,
+    date: when[1] + '-' + pad2_(Number(when[2])) + '-' + pad2_(Number(when[3])),
+    start: time(when[4], when[5], when[6]),
+    end: time(when[7] || when[4], when[8], when[9]),
+    booker: pick(/예약자명 ?(\S+?) ?님/)
+  };
 }
 
 function normalizeNaverStatus_(value) {

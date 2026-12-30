@@ -186,7 +186,7 @@ function formatDate(value, timeZone, pattern) {
     .replace("HH", parts.hour).replace("mm", parts.minute).replace("ss", parts.second);
 }
 
-function createServices(spreadsheet, properties) {
+function createServices(spreadsheet, properties, inbox) {
   const cache = new Map();
   const cacheApi = {
     get(key) {
@@ -242,12 +242,19 @@ function createServices(spreadsheet, properties) {
       },
       parseCsv(text) { return String(text).split(/\r?\n/).filter(Boolean).map((line) => line.split(",")); },
     },
+    GmailApp: {
+      search(query, start, max) {
+        return inbox.slice(start, start + max).map((mail) => ({
+          getMessages: () => [{ getFrom: () => mail.from, getDate: () => new Date(mail.date), getBody: () => mail.html }],
+        }));
+      },
+    },
     ScriptApp: {
       getProjectTriggers: () => [],
       deleteTrigger() {},
       getService: () => ({ getUrl: () => "http://127.0.0.1:8790/exec" }),
       newTrigger() {
-        const chain = { timeBased: () => chain, everyDays: () => chain, atHour: () => chain, everyHours: () => chain, create() {} };
+        const chain = { timeBased: () => chain, everyDays: () => chain, atHour: () => chain, everyHours: () => chain, everyMinutes: () => chain, create() {} };
         return chain;
       },
     },
@@ -277,14 +284,16 @@ function createClock() {
 function createVirtualAppsScript({ sheets = {}, properties = {} } = {}) {
   const spreadsheet = new VirtualSpreadsheet(sheets);
   const props = { ...properties };
+  // 받은 메일: { from, date, html }
+  const inbox = [];
   const { clock, ClockDate } = createClock();
-  const services = createServices(spreadsheet, props);
+  const services = createServices(spreadsheet, props, inbox);
   const context = vm.createContext({ ...services, console, Date: ClockDate, Math, JSON, Intl, Number, String, Array, Object, RegExp });
   const source = fs.readFileSync(SCRIPT_PATH, "utf8");
   vm.runInContext(`${source}\nthis.__constants = { CLUB_CONFIG, PROPS, SHEETS, COLUMNS, STATUS, SOURCE };`, context, {
     filename: "Code.gs",
   });
-  return { context, spreadsheet, properties: props, clock, constants: context.__constants };
+  return { context, spreadsheet, properties: props, inbox, clock, constants: context.__constants };
 }
 
 module.exports = { createVirtualAppsScript };
