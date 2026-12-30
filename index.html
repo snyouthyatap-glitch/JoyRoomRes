@@ -427,7 +427,9 @@
         <p id="dialogSub"></p>
       </header>
       <div class="body">
-        <div id="endTimeField" class="hidden">
+        <div id="timeField" class="hidden">
+          <div class="field-label">시작 시간</div>
+          <div class="chips" id="startTimes"></div>
           <div class="field-label">끝나는 시간</div>
           <div class="chips" id="endTimes"></div>
         </div>
@@ -812,48 +814,80 @@
     $("dialogTitle").textContent = room.label + " · " + reservation.start + " ~ " + reservation.end;
     $("dialogSub").textContent = (reservation.booker ? reservation.booker + (reservation.isClub ? " 예약이에요. " : " 님 예약이에요. ") : "") +
       "대표자와 활동 내용, 이용하는 사람 모두의 정보를 입력하면 출석이 끝나요.";
-    $("endTimeField").classList.add("hidden");
+    $("timeField").classList.add("hidden");
     $("submitBtn").textContent = "출석하기";
     openModal(reservation.activity || "", reservation.isClub ? reservation.booker : "");
   }
 
-  function openWalkIn(room, slotStart) {
+  // 지금부터 고를 수 있는 빈 시작 시간. 지금이 0~29분이면 정각, 30~59분이면 30분 칸부터 나온다.
+  function freeStarts(room) {
     var config = state.data.config;
-    var close = toMin(config.closeTime);
-    var nextStart = state.data.reservations
-      .filter(function (r) { return r.room === room.id && toMin(r.start) >= slotStart + config.slotMinutes; })
-      .reduce(function (min, r) { return Math.min(min, toMin(r.start)); }, close);
-    var limit = Math.min(nextStart, close);
+    var slot = config.slotMinutes;
+    var first = Math.max(toMin(config.openTime), Math.floor(nowMin() / slot) * slot);
+    var starts = [];
+    for (var t = first; t + slot <= toMin(config.closeTime); t += slot) {
+      if (endsFrom(room, t).length) starts.push(t);
+    }
+    return starts;
+  }
+
+  // 그 시작 시간에서 고를 수 있는 끝나는 시간. 다음 예약이나 운영 종료까지이고, 시작 칸이 차 있으면 비어 있다.
+  function endsFrom(room, start) {
+    var config = state.data.config;
+    var limit = state.data.reservations
+      .filter(function (r) { return r.room === room.id && toMin(r.end) > start; })
+      .reduce(function (min, r) { return Math.min(min, toMin(r.start)); }, toMin(config.closeTime));
     var ends = [];
-    for (var t = slotStart + config.slotMinutes; t <= limit; t += config.slotMinutes) ends.push(t);
+    for (var t = start + config.slotMinutes; t <= limit; t += config.slotMinutes) ends.push(t);
+    return ends;
+  }
+
+  function openWalkIn(room, slotStart) {
+    var starts = freeStarts(room);
+    if (!starts.length) return;
     state.form = {
       mode: "walkIn",
       room: room,
       kind: "",
-      start: slotStart,
-      ends: ends,
-      end: ends[Math.min(1, ends.length - 1)],
+      starts: starts,
       people: [],
       count: 1
     };
-    $("dialogTitle").textContent = room.label + " · " + fromMin(slotStart) + "부터 바로 예약";
-    $("dialogSub").textContent = "끝나는 시간과 이용하는 사람 정보를 입력하면 예약과 출석이 함께 끝나요.";
-    $("endTimeField").classList.remove("hidden");
+    // 누른 칸을 먼저 골라 둔다. 그사이 지난 칸이 됐으면 고를 수 있는 가장 이른 시간으로 한다.
+    pickStart(starts.indexOf(slotStart) >= 0 ? slotStart : starts[0], 60);
+    $("dialogSub").textContent = "시간과 이용하는 사람 정보를 입력하면 예약과 출석이 함께 끝나요.";
+    $("timeField").classList.remove("hidden");
     $("submitBtn").textContent = "예약하고 출석하기";
-    renderEndTimes();
+    renderTimes();
     openModal("", "");
   }
 
-  function renderEndTimes() {
-    var box = $("endTimes");
+  // 시작 시간을 바꿔도 이용 시간(분)은 그대로 두고, 다음 예약에 걸리면 그 앞까지로 줄인다.
+  function pickStart(start, duration) {
+    var form = state.form;
+    form.start = start;
+    form.ends = endsFrom(form.room, start);
+    form.end = Math.min(start + duration, form.ends[form.ends.length - 1]);
+  }
+
+  function renderTimes() {
+    var form = state.form;
+    $("dialogTitle").textContent = form.room.label + " · " + fromMin(form.start) + " ~ " + fromMin(form.end) + " 바로 예약";
+    renderTimeChips("startTimes", form.starts, form.start, "시작", function (t) { pickStart(t, form.end - form.start); });
+    renderTimeChips("endTimes", form.ends, form.end, "끝", function (t) { form.end = t; });
+  }
+
+  function renderTimeChips(id, times, selected, label, pick) {
+    var box = $(id);
     box.innerHTML = "";
-    state.form.ends.forEach(function (t) {
+    times.forEach(function (t) {
       var chip = el("button", "chip", fromMin(t));
       chip.type = "button";
-      chip.setAttribute("aria-pressed", String(t === state.form.end));
+      chip.setAttribute("aria-label", label + " " + fromMin(t));
+      chip.setAttribute("aria-pressed", String(t === selected));
       chip.addEventListener("click", function () {
-        state.form.end = t;
-        renderEndTimes();
+        pick(t);
+        renderTimes();
         validate();
       });
       box.appendChild(chip);
