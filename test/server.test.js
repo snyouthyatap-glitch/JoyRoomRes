@@ -570,3 +570,47 @@ test("월별 실적: 실적 갱신이 실패해도 동기화는 성공한다", (
   console.error = error;
   assert.deepEqual([result.ok, result.created], [true, 1]);
 });
+
+const clubRows = (app) => plain(app.context.readTable_("동아리 목록", app.constants.COLUMNS.clubs).rows)
+  .map((r) => [r.name, r.aliases, r.status, r.note]);
+const addClubs = (app, ...rows) => app.context.appendRows_("동아리 목록", app.constants.COLUMNS.clubs, rows);
+
+test("동아리 목록: 띄어쓰기만 다르면 저절로, 오타는 '다르게 적은 이름'으로 대표 이름에 맞춘다", () => {
+  const app = setup();
+  addClubs(app, { name: "픽앤캐쳐", status: "사용" }, { name: "라온" }, { name: "쉬는동아리", status: "중지" });
+  const items = ["픽 앤 캐쳐", "픽 앤캐쳐", "팩앤캐쳐", "하모니"].map((clubName, i) =>
+    naver(String(1001 + i), ["Moi 1", "Moi2", "Joy 1", "Joy 2"][i], "13:00", "15:00", { clubName }));
+  post(app, { action: "syncNaver", reservations: items });
+  const names = () => kiosk(app, "today").reservations.sort((a, b) => a.id.localeCompare(b.id)).map((r) => r.booker);
+  assert.deepEqual(names(), ["픽앤캐쳐", "픽앤캐쳐", "팩앤캐쳐", "하모니"]);
+
+  // 모르는 이름은 '확인 필요'로 한 번만 올리고, 비슷한 이름을 적어 준다. 아직 고를 수는 없다.
+  post(app, { action: "syncNaver", reservations: items });
+  assert.deepEqual(clubRows(app).slice(3), [["팩앤캐쳐", "", "확인 필요", "픽앤캐쳐"], ["하모니", "", "확인 필요", ""]]);
+  assert.deepEqual(plain(kiosk(app, "today").clubs), ["라온", "픽앤캐쳐"]);
+
+  // 직원이 시트를 고치면 바로 반영된다.
+  const sheet = app.spreadsheet.getSheetByName("동아리 목록");
+  sheet.rows[1][1] = "팩앤캐쳐, 픽엔캐쳐";
+  sheet.rows[5][2] = "사용";
+  assert.deepEqual(names(), ["픽앤캐쳐", "픽앤캐쳐", "픽앤캐쳐", "하모니"]);
+  assert.deepEqual(plain(kiosk(app, "today").clubs), ["라온", "픽앤캐쳐", "하모니"]);
+  post(app, { action: "syncNaver", reservations: items });
+  assert.deepEqual(clubRows(app)[3], ["팩앤캐쳐", "", "합침", "픽앤캐쳐"]);
+
+  // 네이버에 적힌 이름은 예약 시트에 그대로 남고, 실적에는 대표 이름이 나온다.
+  assert.equal(reservations(app)[2].clubName, "팩앤캐쳐");
+  const list = section(app, app.context.createPeriodReport_(TODAY, TODAY), "예약 목록");
+  assert.deepEqual(list.slice(1).map((r) => r[6]).sort(), ["픽앤캐쳐", "픽앤캐쳐", "픽앤캐쳐", "하모니"]);
+});
+
+test("동아리 목록: 현장에서 적은 이름도 맞추고, 처음 보는 이름은 목록에 올린다", () => {
+  const app = setup();
+  addClubs(app, { name: "픽앤캐쳐", aliases: "팩앤캐쳐" });
+  post(app, { action: "syncNaver", reservations: [naver("1001", "Moi 1", "13:00", "15:00", { clubName: "픽 앤 캐쳐" })] });
+  checkIn(app, "N1001", 1, { isClub: true, clubName: "픽앤캐쳐" });
+  walkIn(app, "joy1", "11:00", "12:00", 1, { isClub: true, clubName: "팩 앤캐쳐" });
+  walkIn(app, "joy2", "11:00", "12:00", 1, { isClub: true, clubName: "새동아리" });
+  assert.deepEqual(reservations(app).map((r) => r.clubName), ["픽 앤 캐쳐", "픽앤캐쳐", "새동아리"]);
+  assert.deepEqual(clubRows(app).map((r) => [r[0], r[2]]), [["픽앤캐쳐", ""], ["새동아리", "확인 필요"]]);
+});

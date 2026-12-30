@@ -60,6 +60,9 @@ function seed() {
       item("900007", "Joy 2", "18:00", "20:00", "윤*솔", 4, { clubMember: "비해당(비소속 동아리)" }),
     ],
   });
+  app.context.appendRows_("동아리 목록", app.constants.COLUMNS.clubs, [
+    { name: "픽앤캐쳐", aliases: "팩앤캐쳐" }, { name: "스펙트럼" }, { name: "라온" }, { name: "별무리" }, { name: "밍숭맹숭" },
+  ]);
   // 지금 시각에 따라 이미 자동취소된 예약일 수 있다(시작 15분이 지나면). 그때는 출석 예시를 건너뛴다.
   const sample = app.context.readTable_("예약", app.constants.COLUMNS.reservations).rows.find((r) => r.id === "N900005");
   if (sample.status !== "확정") return;

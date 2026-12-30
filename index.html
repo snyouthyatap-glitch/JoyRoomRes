@@ -326,6 +326,7 @@
   .dialog header, .dialog .body { text-align: center; }
   .dialog .field-label { display: block; }
   .chips, .people .person { justify-content: center; }
+  .club-choices:not(:empty) { margin-top: 10px; }
   .text-input { text-align: center; max-width: 520px; }
   .person .no { width: auto; min-width: 24px; }
   #kind { display: flex; justify-content: center; }
@@ -437,6 +438,8 @@
         <div id="clubField" class="hidden">
           <label class="field-label" for="clubName" style="display:block">동아리명</label>
           <input class="text-input" id="clubName" maxlength="30" placeholder="예) 스펙트럼">
+          <div class="chips club-choices" id="clubChoices"></div>
+          <p class="field-hint" id="clubHint"></p>
         </div>
         <label class="field-label" for="booker" style="display:block">대표자 이름</label>
         <input class="text-input" id="booker" maxlength="30" placeholder="예) 김하늘">
@@ -476,6 +479,7 @@
   var REFRESH_MS = 15 * 1000;
   // 새로고침한 뒤 네이버 동기화가 끝났는지 확인하는 간격과 기다리는 시간.
   var SYNC_POLL_MS = 4 * 1000;
+  var MAX_CLUB_CHOICES = 12;
   var SYNC_WAIT_MS = 2 * 60 * 1000;
   // 화면 코드가 바뀌었는지(GitHub에 새로 올렸는지) 확인하는 간격. 바뀌었으면 입력 중이 아닐 때 저절로 새로고침한다.
   var UPDATE_CHECK_MS = 10 * 60 * 1000;
@@ -863,6 +867,7 @@
     $("booker").value = "";
     $("phone").value = "";
     $("clubName").value = clubName;
+    renderClubChoices();
     // 네이버 예약에 이미 적혀 있으면 다시 묻지 않는다.
     $("kindField").classList.toggle("hidden", Boolean(state.form.kind));
     $("kind").innerHTML = "";
@@ -955,6 +960,35 @@
     if (d.length <= area) return d;
     if (d.length <= area + 4) return d.slice(0, area) + "-" + d.slice(area);
     return d.slice(0, area) + "-" + d.slice(area, -4) + "-" + d.slice(-4);
+  }
+
+  // 띄어쓰기·기호·대소문자가 달라도 같은 이름으로 본다(서버의 clubKey_와 같다).
+  function clubKey(value) {
+    return value.toLowerCase().replace(/[^0-9a-z가-힣ㄱ-ㅎㅏ-ㅣ]/g, "");
+  }
+
+  // 시트 '동아리 목록'에서 적은 글자가 들어간 이름을 보여 준다. 누르면 그 이름이 들어간다.
+  function renderClubChoices() {
+    var clubs = (state.data && state.data.clubs) || [];
+    var typed = clubKey($("clubName").value);
+    var picked = clubs.some(function (name) { return clubKey(name) === typed; });
+    var matches = picked ? [] : clubs.filter(function (name) { return clubKey(name).indexOf(typed) !== -1; });
+    var box = $("clubChoices");
+    box.innerHTML = "";
+    matches.slice(0, MAX_CLUB_CHOICES).forEach(function (name) {
+      var chip = el("button", "chip", name);
+      chip.type = "button";
+      chip.addEventListener("click", function () {
+        $("clubName").value = name;
+        renderClubChoices();
+        validate();
+      });
+      box.appendChild(chip);
+    });
+    $("clubHint").textContent = !clubs.length || picked ? ""
+      : matches.length > MAX_CLUB_CHOICES ? "이름을 몇 글자 적으면 더 찾아 드려요."
+      : matches.length ? "동아리를 골라 주세요. 없으면 직접 적어 주세요."
+      : "목록에 없는 이름이에요. 맞으면 그대로 진행해 주세요.";
   }
 
   function phoneProblem() {
@@ -1067,7 +1101,7 @@
   $("refreshBtn").addEventListener("click", function () { refreshNow(true); });
   $("consent").addEventListener("change", validate);
   $("activity").addEventListener("input", validate);
-  $("clubName").addEventListener("input", validate);
+  $("clubName").addEventListener("input", function () { renderClubChoices(); validate(); });
   $("booker").addEventListener("input", validate);
   $("phone").addEventListener("input", function (event) {
     // 가운데를 고치는 중이면 커서가 튀지 않게 그대로 둔다.

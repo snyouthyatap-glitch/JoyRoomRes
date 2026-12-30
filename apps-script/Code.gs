@@ -45,7 +45,8 @@ const PROPS = {
 
 const SHEETS = {
   RESERVATIONS: '예약',
-  ATTENDEES: '출석자'
+  ATTENDEES: '출석자',
+  CLUBS: '동아리 목록'
 };
 
 const STATUS = {
@@ -114,6 +115,17 @@ const COLUMNS = {
   ]
 };
 
+// '동아리 목록' 시트. 직원이 고치면 다음에 읽을 때 바로 쓰인다.
+COLUMNS.clubs = [
+  ['name', '대표 이름'],
+  // 쉼표로 여러 개 적는다. 띄어쓰기·기호만 다른 이름은 적지 않아도 같은 이름으로 본다.
+  ['aliases', '다르게 적은 이름'],
+  // 빈칸이나 '사용'이면 현장 화면에서 고를 수 있다.
+  ['status', '상태'],
+  ['note', '비슷한 이름(참고)']
+];
+const CLUB_STATUS = { USE: '사용', CHECK: '확인 필요', MERGED: '합침' };
+
 const AGE_GROUPS = ['초등', '중등', '고등', '성인'];
 const GENDERS = ['남', '여'];
 
@@ -148,7 +160,7 @@ function setupClubRoom() {
   installTriggers_();
   SpreadsheetApp.getUi().alert(
     '동아리실 초기 설정을 마쳤어요',
-    '1) 시트(예약·출석자)를 만들었어요.\n' +
+    '1) 시트(예약·출석자·동아리 목록)를 만들었어요.\n' +
       '2) 시작 ' + CLUB_CONFIG.autoCancelMinutes + '분이 지나도 출석하지 않은 예약은 자동취소하고, 이번 달 실적 시트를 한 시간마다 갱신해요. 달이 바뀌면 지난달 시트는 숨겨요.\n\n' +
       '네이버 동기화 PC 설정(automation/config.json)의 syncKey에 넣을 값:\n' +
       props.getProperty(PROPS.SYNC_KEY) + '\n\n' +
@@ -379,6 +391,7 @@ function syncState_() {
 
 function kioskToday_() {
   const today = today_();
+  const clubs = readClubs_();
   let table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   const nowMin = nowMinutes_();
   if (table.rows.some(function(row) { return isAutoCancelDue_(row, today, nowMin); })) {
@@ -391,9 +404,10 @@ function kioskToday_() {
     nowMinutes: nowMinutes_(),
     config: publicConfig_(),
     sync: syncState_(),
+    clubs: clubs.choices,
     reservations: table.rows
       .filter(function(row) { return row.date === today && isActive_(row); })
-      .map(publicReservation_)
+      .map(function(row) { return publicReservation_(row, clubs); })
   };
 }
 
@@ -411,8 +425,8 @@ function publicConfig_() {
 
 // 현장 화면에는 가린 이름(동아리명이 있으면 동아리명)과 시간·상태·활동 내용만 보낸다.
 // 연락처·출석자 명단은 보내지 않는다.
-function publicReservation_(row) {
-  const club = cleanClubName_(row.clubName);
+function publicReservation_(row, clubs) {
+  const club = clubs.resolve(row.clubName);
   return {
     id: row.id,
     room: row.room,
@@ -445,6 +459,99 @@ function cleanClubName_(value) {
   return name;
 }
 
+// ───── 동아리 이름 맞추기 ─────
+
+// 띄어쓰기·기호·대소문자를 빼고 비교한다. '픽 앤 캐쳐'와 '픽앤캐쳐'는 같은 이름이다.
+function clubKey_(value) {
+  return cleanClubName_(value).toLowerCase().replace(/[^0-9a-z가-힣ㄱ-ㅎㅏ-ㅣ]/g, '');
+}
+
+function splitAliases_(value) {
+  return str_(value).split(/[,，\n]/).map(function(name) { return name.trim(); }).filter(Boolean);
+}
+
+// choices: 현장 화면에서 고를 이름. resolve(적힌 이름): 대표 이름(목록에 없으면 적힌 그대로).
+function readClubs_() {
+  const table = readTable_(SHEETS.CLUBS, COLUMNS.clubs);
+  const byKey = {};
+  const add = function(value, name) {
+    const key = clubKey_(value);
+    if (key && !byKey[key]) byKey[key] = name;
+  };
+  const named = table.rows.filter(function(row) { return row.name && row.status !== CLUB_STATUS.MERGED; });
+  const confirmed = named.filter(function(row) { return row.status !== CLUB_STATUS.CHECK; });
+  // 직원이 확인한 이름과 '다르게 적은 이름'이 먼저다.
+  confirmed.forEach(function(row) { add(row.name, row.name); });
+  confirmed.forEach(function(row) {
+    splitAliases_(row.aliases).forEach(function(alias) { add(alias, row.name); });
+  });
+  named.forEach(function(row) { add(row.name, row.name); });
+  return {
+    table: table,
+    confirmed: confirmed,
+    has: function(value) { return Boolean(byKey[clubKey_(value)]); },
+    resolve: function(value) { return byKey[clubKey_(value)] || cleanClubName_(value); },
+    choices: confirmed
+      .filter(function(row) { return !row.status || row.status === CLUB_STATUS.USE; })
+      .map(function(row) { return row.name; })
+      .sort(function(a, b) { return a.localeCompare(b, 'ko'); })
+  };
+}
+
+// 목록에 없는 이름을 '확인 필요'로 올리고, 다른 이름에 합쳐진 '확인 필요' 줄은 '합침'으로 바꾼다.
+function updateClubList_(names) {
+  const clubs = readClubs_();
+  clubs.table.rows.forEach(function(row) {
+    if (row.status !== CLUB_STATUS.CHECK || !row.name) return;
+    const name = clubs.resolve(row.name);
+    if (name !== row.name) writeRowChanges_(clubs.table, row, { status: CLUB_STATUS.MERGED, note: name });
+  });
+  const seen = {};
+  const added = [];
+  names.forEach(function(value) {
+    const name = cleanClubName_(value);
+    const key = clubKey_(name);
+    if (!key || seen[key] || clubs.has(name)) return;
+    seen[key] = true;
+    added.push({ name: name, aliases: '', status: CLUB_STATUS.CHECK, note: similarClub_(key, clubs.confirmed) });
+  });
+  appendRows_(SHEETS.CLUBS, COLUMNS.clubs, added);
+}
+
+function similarClub_(key, rows) {
+  const limit = key.length <= 3 ? 1 : 2;
+  let best = '';
+  let bestDistance = limit + 1;
+  rows.forEach(function(row) {
+    [row.name].concat(splitAliases_(row.aliases)).forEach(function(name) {
+      const distance = editDistance_(key, clubKey_(name));
+      if (distance < bestDistance && distance < key.length) {
+        best = row.name;
+        bestDistance = distance;
+      }
+    });
+  });
+  return best;
+}
+
+// 한 이름을 다른 이름으로 바꾸려면 몇 글자를 고쳐야 하는지.
+function editDistance_(a, b) {
+  let previous = [];
+  for (let j = 0; j <= b.length; j += 1) previous.push(j);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current.push(Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+function updateClubListFromReservations_() {
+  updateClubList_(readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows.map(function(row) { return row.clubName; }));
+}
+
 function isActive_(row) {
   return row.status !== STATUS.CANCELLED && row.status !== STATUS.AUTO_CANCELLED;
 }
@@ -469,7 +576,7 @@ function normalizePhone_(value) {
 function normalizeContact_(payload) {
   const name = str_(payload.booker).replace(/\s+/g, ' ');
   if (!name || name.length > 30) throw new Error('대표자 이름을 입력해 주세요.');
-  const club = cleanClubName_(str_(payload.clubName).replace(/\s+/g, ' ').slice(0, 60));
+  const club = readClubs_().resolve(str_(payload.clubName).slice(0, 60));
   if (payload.isClub === true && !club) throw new Error('동아리명을 입력해 주세요.');
   return { name: name, club: payload.isClub === true ? club : '', phone: normalizePhone_(payload.phone) };
 }
@@ -503,8 +610,10 @@ function checkIn_(payload) {
     checkedInAt: now,
     updatedAt: now
   };
-  if (contact.club !== cleanClubName_(row.clubName)) changes.clubName = contact.club;
+  // 네이버에 다르게 적혀 있어도 같은 동아리면 원래 적힌 이름을 그대로 둔다.
+  if (contact.club !== readClubs_().resolve(row.clubName)) changes.clubName = contact.club;
   writeRowChanges_(table, row, changes);
+  updateClubList_([contact.club]);
   return { ok: true, reservationId: row.id, attendeeCount: attendees.length };
 }
 
@@ -570,6 +679,7 @@ function walkIn_(payload) {
   };
   appendRows_(SHEETS.RESERVATIONS, COLUMNS.reservations, [row]);
   appendAttendees_(row, attendees, now);
+  updateClubList_([contact.club]);
   return { ok: true, reservationId: row.id, attendeeCount: attendees.length };
 }
 
@@ -675,11 +785,12 @@ function doPost(e) {
       result = syncStatus_();
     } else if (body.action === 'syncNaver') {
       result = withLock_(function() { return syncNaver_(body); });
-      // 실적 시트를 못 고쳐도 동기화는 끝난 것이다. 다음 차례에 다시 고친다.
+      // 동아리 목록이나 실적 시트를 못 고쳐도 동기화는 끝난 것이다. 다음 차례에 다시 고친다.
       try {
+        withLock_(updateClubListFromReservations_);
         refreshMonthReportTrigger();
       } catch (error) {
-        console.error('월별 실적 갱신 실패: ' + (error.message || error));
+        console.error('동아리 목록·월별 실적 갱신 실패: ' + (error.message || error));
       }
     } else if (body.action === 'naverNoShowResult') {
       result = withLock_(function() { return applyNaverNoShowResults_(body); });
@@ -1036,7 +1147,8 @@ function writeReportSheet_(name, start, end) {
     readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations).rows,
     readTable_(SHEETS.ATTENDEES, COLUMNS.attendees).rows,
     start,
-    end
+    end,
+    readClubs_().resolve
   );
   const sections = [
     { title: '요약', values: report.summary, numbers: true },
@@ -1096,7 +1208,7 @@ function addToBuckets_(buckets, person) {
 }
 
 // 시트에 쓸 2차원 배열(머리글 포함)을 만든다. 계산만 하고 시트는 건드리지 않는다.
-function buildReportData_(reservations, attendees, start, end) {
+function buildReportData_(reservations, attendees, start, end, clubNameOf) {
   const inRange = function(row) { return row.date >= start && row.date <= end; };
   const resRows = reservations.filter(inRange);
   // 출석한 뒤 취소한 예약의 이용자는 세지 않는다.
@@ -1156,7 +1268,7 @@ function buildReportData_(reservations, attendees, start, end) {
   const reservationTable = [['날짜', '시작', '종료', '방', '출처', '예약자', '동아리명', '활동 내용', '상태', '출석 인원', '네이버 예약번호', '네이버 노쇼']];
   resRows.slice().sort(sortByTime).forEach(function(r) {
     reservationTable.push([
-      r.date, r.start, r.end, roomLabel_(r.room), r.source, r.booker, cleanClubName_(r.clubName),
+      r.date, r.start, r.end, roomLabel_(r.room), r.source, r.booker, clubNameOf(r.clubName),
       r.activity || r.purpose, r.status, r.attendeeCount || 0, r.naverNo, r.naverNoShow
     ]);
   });
@@ -1174,6 +1286,7 @@ function buildReportData_(reservations, attendees, start, end) {
 function ensureSheets_() {
   getSheet_(SHEETS.RESERVATIONS, COLUMNS.reservations);
   getSheet_(SHEETS.ATTENDEES, COLUMNS.attendees);
+  getSheet_(SHEETS.CLUBS, COLUMNS.clubs);
 }
 
 // 날짜·시간이 자동으로 날짜 값으로 바뀌지 않게 모든 칸을 '일반 텍스트'로 둔다.
