@@ -45,7 +45,7 @@ const people = (n) => Array.from({ length: n }, (_, i) => ({ gender: i % 2 ? "�
 const checkIn = (app, reservationId, n, extra = {}) =>
   kiosk(app, "checkIn", { reservationId, consent: true, activity: "밴드 합주", attendees: people(n), ...extra });
 const walkIn = (app, room, start, end, n, extra = {}) =>
-  kiosk(app, "walkIn", { room, start, end, booker: "김하늘", activity: "댄스 연습", consent: true, attendees: people(n), ...extra });
+  kiosk(app, "walkIn", { room, start, end, booker: "김하늘", phone: "01012345678", activity: "댄스 연습", consent: true, attendees: people(n), ...extra });
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const reservations = (app) => plain(app.context.readTable_("예약", app.constants.COLUMNS.reservations).rows);
 
@@ -466,4 +466,20 @@ test("실적: 출석한 뒤 취소한 예약의 이용자는 세지 않는다", 
   // 되살리면 받아 둔 출석이 그대로 돌아온다.
   app.context.changeStatus_([id], "restore");
   assert.equal(reservations(app)[0].status, "출석");
+});
+
+test("당일 예약: 대표자 연락처를 꼭 받고, 시트에만 남긴다", () => {
+  const app = setup();
+  assert.match(walkIn(app, "joy1", "11:00", "12:00", 1, { phone: "" }).error, /연락처를 입력/);
+  assert.match(walkIn(app, "joy1", "11:00", "12:00", 1, { phone: "010-123" }).error, /다시 확인/);
+  assert.equal(reservations(app).length, 0);
+
+  assert.equal(walkIn(app, "joy1", "11:00", "12:00", 1).ok, true);
+  assert.equal(walkIn(app, "joy2", "11:00", "12:00", 1, { phone: "02 123 4567" }).ok, true);
+  assert.deepEqual(reservations(app).map((r) => [r.phone, r.phoneTail]), [["010-1234-5678", "5678"], ["02-123-4567", "4567"]]);
+
+  // 현장 화면과 실적 파일로는 나가지 않는다.
+  assert.equal(JSON.stringify(kiosk(app, "today")).includes("5678"), false);
+  app.context.createPeriodReport_(TODAY, TODAY, "테스트");
+  assert.equal(JSON.stringify(app.drive.spreadsheets[0].spreadsheet.getSheets().map((s) => s.rows)).includes("5678"), false);
 });

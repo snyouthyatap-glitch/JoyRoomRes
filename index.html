@@ -431,6 +431,8 @@
         <div id="bookerField" class="hidden">
           <label class="field-label" for="booker" style="display:block">예약자 이름 또는 동아리명</label>
           <input class="text-input" id="booker" maxlength="30" placeholder="예) 김하늘, 스펙트럼">
+          <label class="field-label" for="phone" style="display:block">대표자 연락처</label>
+          <input class="text-input" id="phone" type="tel" inputmode="numeric" autocomplete="off" maxlength="13" placeholder="예) 010-1234-5678">
         </div>
         <label class="field-label" for="activity" style="display:block">활동 내용</label>
         <input class="text-input" id="activity" maxlength="100" placeholder="예) 밴드 합주, 댄스 연습">
@@ -852,13 +854,14 @@
     $("consent").checked = false;
     $("formError").textContent = "";
     $("booker").value = "";
+    $("phone").value = "";
     $("activity").value = activity;
     $("activityHint").textContent = activity
       ? "네이버 예약 때 적은 이용 목적이에요. 다르면 고쳐 주세요."
       : "어떤 활동을 하는지 직접 적어 주세요.";
-    $("consentText").textContent = "출석 확인과 이용 실적 집계를 위해 이용자의 성별·연령대" +
-      (walkIn ? "와 예약자 이름(또는 동아리명)" : "") +
-      "를 수집해요. 수집한 정보는 출석 확인과 실적 보고에만 써요. 동의합니다.";
+    $("consentText").textContent = walkIn
+      ? "예약 확인과 연락, 이용 실적 집계를 위해 예약자 이름(또는 동아리명), 대표자 연락처, 이용자의 성별·연령대를 수집해요. 연락처는 예약과 관련된 연락에만 써요. 동의합니다."
+      : "출석 확인과 이용 실적 집계를 위해 이용자의 성별·연령대를 수집해요. 수집한 정보는 출석 확인과 실적 보고에만 써요. 동의합니다.";
     renderPeople();
     $("modal").classList.remove("hidden");
     resetIdle();
@@ -870,6 +873,7 @@
     clearTimeout(state.idleTimer);
     $("people").innerHTML = "";
     $("booker").value = "";
+    $("phone").value = "";
     $("activity").value = "";
   }
 
@@ -933,11 +937,28 @@
     return "";
   }
 
+  // 숫자만 눌러도 010-1234-5678 꼴로 보인다.
+  function formatPhone(value) {
+    var d = value.replace(/\D/g, "").slice(0, 11);
+    var area = d.indexOf("02") === 0 ? 2 : 3;
+    if (d.length <= area) return d;
+    if (d.length <= area + 4) return d.slice(0, area) + "-" + d.slice(area);
+    return d.slice(0, area) + "-" + d.slice(area, -4) + "-" + d.slice(-4);
+  }
+
+  function phoneProblem() {
+    var digits = $("phone").value.replace(/\D/g, "");
+    if (!digits) return "대표자 연락처를 입력해 주세요.";
+    if (!/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(digits)) return "대표자 연락처를 다시 확인해 주세요.";
+    return "";
+  }
+
   // 빠진 칸이 있으면 '출석하기'를 눌렀을 때 빨간 글씨로 알려 주고 보내지 않는다.
   function formProblem() {
     var form = state.form;
     if (form.mode === "walkIn" && !form.end) return "끝나는 시간을 골라 주세요.";
     if (form.mode === "walkIn" && !$("booker").value.trim()) return "예약자 이름 또는 동아리명을 입력해 주세요.";
+    if (form.mode === "walkIn" && phoneProblem()) return phoneProblem();
     if (!$("activity").value.trim()) return "활동 내용을 입력해 주세요.";
     var problem = "";
     form.people.some(function (person, index) {
@@ -954,6 +975,7 @@
     var problem = formProblem();
     $("activity").setAttribute("aria-invalid", String(form.tried && !$("activity").value.trim()));
     $("booker").setAttribute("aria-invalid", String(form.tried && form.mode === "walkIn" && !$("booker").value.trim()));
+    $("phone").setAttribute("aria-invalid", String(form.tried && form.mode === "walkIn" && Boolean(phoneProblem())));
     if (form.tried && !state.busy) $("formError").textContent = problem;
     $("submitBtn").disabled = state.busy;
     return !problem;
@@ -964,7 +986,8 @@
     if (!state.form || state.busy) return;
     state.form.tried = true;
     if (!validate()) {
-      if (!$("activity").value.trim()) $("activity").focus();
+      var firstBad = $("dialog").querySelector('[aria-invalid="true"]');
+      if (firstBad) firstBad.focus();
       return;
     }
     var form = state.form;
@@ -979,6 +1002,7 @@
         start: fromMin(form.start),
         end: fromMin(form.end),
         booker: $("booker").value.trim(),
+        phone: $("phone").value,
         activity: activity,
         attendees: attendees,
         consent: true
@@ -1025,6 +1049,12 @@
   $("consent").addEventListener("change", validate);
   $("activity").addEventListener("input", validate);
   $("booker").addEventListener("input", validate);
+  $("phone").addEventListener("input", function (event) {
+    // 가운데를 고치는 중이면 커서가 튀지 않게 그대로 둔다.
+    var atEnd = this.selectionStart === this.value.length;
+    if (atEnd && !/^delete/.test(event.inputType || "")) this.value = formatPhone(this.value);
+    validate();
+  });
   $("closeBtn").addEventListener("click", closeModal);
   $("dialog").addEventListener("submit", submit);
   ["input", "click", "keydown", "touchstart"].forEach(function (type) {

@@ -76,6 +76,8 @@ const COLUMNS = {
     ['end', '종료'],
     ['booker', '예약자'],
     ['phoneTail', '연락처 끝자리'],
+    // 현장 예약에서만 받는다. 현장 화면과 실적 파일에는 내보내지 않는다.
+    ['phone', '대표자 연락처'],
     ['naverHeadcount', '네이버 인원'],
     ['purpose', '이용 목적'],
     ['clubName', '동아리명'],
@@ -454,6 +456,15 @@ function normalizeActivity_(value) {
   return activity;
 }
 
+// 숫자만 남겨 확인하고 010-1234-5678 꼴로 맞춘다.
+function normalizePhone_(value) {
+  const digits = str_(value).replace(/\D/g, '');
+  if (!digits) throw new Error('대표자 연락처를 입력해 주세요.');
+  if (!/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(digits)) throw new Error('대표자 연락처를 다시 확인해 주세요.');
+  const area = digits.indexOf('02') === 0 ? 2 : 3;
+  return digits.slice(0, area) + '-' + digits.slice(area, -4) + '-' + digits.slice(-4);
+}
+
 function checkIn_(payload) {
   const today = today_();
   const table = readTable_(SHEETS.RESERVATIONS, COLUMNS.reservations);
@@ -499,6 +510,7 @@ function walkIn_(payload) {
   if (startMin + slot <= nowMinutes_()) throw new Error('이미 지난 시간은 예약할 수 없어요.');
   const booker = str_(payload.booker).replace(/\s+/g, ' ');
   if (!booker || booker.length > 30) throw new Error('예약자 이름이나 동아리명을 입력해 주세요.');
+  const phone = normalizePhone_(payload.phone);
   const activity = normalizeActivity_(payload.activity);
   if (payload.consent !== true) throw new Error('개인정보 수집·이용에 동의해 주세요.');
   const attendees = normalizeAttendees_(payload.attendees, room.maxHeadcount);
@@ -522,7 +534,8 @@ function walkIn_(payload) {
     start: start,
     end: end,
     booker: booker,
-    phoneTail: '',
+    phoneTail: phone.slice(-4),
+    phone: phone,
     naverHeadcount: '',
     purpose: '',
     clubName: '',
