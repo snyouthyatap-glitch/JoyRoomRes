@@ -290,8 +290,26 @@
     font-size: 18px;
   }
   .text-input[aria-invalid="true"] { border-color: #c62828; }
+  .time-row { display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 20px; }
+  .time-select {
+    flex: 0 1 180px;
+    min-width: 0;
+    height: 56px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    padding: 0 12px;
+    background: var(--surface);
+    color: inherit;
+    font: inherit;
+    font-size: 20px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    text-align-last: center;
+    cursor: pointer;
+  }
   .field-hint { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
-  .text-input:focus-visible, .chip:focus-visible, .stepper button:focus-visible, .btn:focus-visible {
+  .text-input:focus-visible, .time-select:focus-visible, .chip:focus-visible, .stepper button:focus-visible, .btn:focus-visible {
     outline: 3px solid rgba(47, 111, 222, 0.35);
     outline-offset: 1px;
   }
@@ -428,10 +446,12 @@
       </header>
       <div class="body">
         <div id="timeField" class="hidden">
-          <div class="field-label">시작 시간</div>
-          <div class="chips" id="startTimes"></div>
-          <div class="field-label">끝나는 시간</div>
-          <div class="chips" id="endTimes"></div>
+          <div class="field-label">이용 시간</div>
+          <div class="time-row">
+            <select class="time-select" id="startTime" aria-label="시작 시간"></select>
+            <span aria-hidden="true">~</span>
+            <select class="time-select" id="endTime" aria-label="끝나는 시간"></select>
+          </div>
         </div>
         <div id="kindField">
           <div class="field-label">센터 소속 동아리인가요?</div>
@@ -873,25 +893,29 @@
   function renderTimes() {
     var form = state.form;
     $("dialogTitle").textContent = form.room.label + " · " + fromMin(form.start) + " ~ " + fromMin(form.end) + " 바로 예약";
-    renderTimeChips("startTimes", form.starts, form.start, "시작", function (t) { pickStart(t, form.end - form.start); });
-    renderTimeChips("endTimes", form.ends, form.end, "끝", function (t) { form.end = t; });
+    fillTimes("startTime", form.starts, form.start);
+    fillTimes("endTime", form.ends, form.end);
   }
 
-  function renderTimeChips(id, times, selected, label, pick) {
-    var box = $(id);
-    box.innerHTML = "";
+  function fillTimes(id, times, selected) {
+    var select = $(id);
+    select.innerHTML = "";
     times.forEach(function (t) {
-      var chip = el("button", "chip", fromMin(t));
-      chip.type = "button";
-      chip.setAttribute("aria-label", label + " " + fromMin(t));
-      chip.setAttribute("aria-pressed", String(t === selected));
-      chip.addEventListener("click", function () {
-        pick(t);
-        renderTimes();
-        validate();
-      });
-      box.appendChild(chip);
+      var option = el("option", "", fromMin(t));
+      option.value = String(t);
+      select.appendChild(option);
     });
+    select.value = String(selected);
+  }
+
+  function onTimeChange() {
+    var form = state.form;
+    if (!form || form.mode !== "walkIn") return;
+    var start = Number($("startTime").value);
+    if (start !== form.start) pickStart(start, form.end - form.start);
+    else form.end = Number($("endTime").value);
+    renderTimes();
+    validate();
   }
 
   function openModal(activity, clubName) {
@@ -1144,6 +1168,8 @@
     if (atEnd && !/^delete/.test(event.inputType || "")) this.value = formatPhone(this.value);
     validate();
   });
+  $("startTime").addEventListener("change", onTimeChange);
+  $("endTime").addEventListener("change", onTimeChange);
   $("closeBtn").addEventListener("click", closeModal);
   $("dialog").addEventListener("submit", submit);
   ["input", "click", "keydown", "touchstart"].forEach(function (type) {
